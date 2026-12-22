@@ -1,0 +1,272 @@
+/**
+ * Cloudflare Worker entry point: the call server. The dashboard is a static site on Cloudflare
+ * Pages (DASHBOARD_URL) that calls /api/* cross-origin.
+ *
+ *   GET  /                         redirect to the dashboard
+ *   POST /api/call                 start an outbound call   (dashboard; DASHBOARD_TOKEN if set)
+ *   POST /webhooks/plivo/answer    answer_url → <Stream> XML (Plivo, signed)
+ *   POST /webhooks/plivo/status    ring/hangup + stream status (Plivo, signed)
+ *   GET  /health                   liveness
+ *   WS   /ws/call/:callUuid        Plivo bidirectional media → that call's Durable Object (signed upgrade)
+ */
+import crypto from 'node:crypto';
+import { initConfig, config } from './config.js';
+import { getCharacter } from './character.js';
+import { logger, maskPhone, setLogLevel } from './logger.js';
+import {
+  buildHangupXml,
+  buildStreamXml,
+  makeOutboundCall,
+  PlivoApiError,
+  streamUrlFor,
+  verifyStreamSignature,
+  verifyWebhookSignature,
+} from './services/plivo.js';
+import { validatePhone } from './util/phone.js';
+
+export { CallSessionDO } from './callSessionDO.js';
+
+type Params = Record<string, string | string[]>;
+
+const json = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+
+const xml = (body: string): Response => new Response(body, { headers: { 'Content-Type': 'application/xml' } });
+
+function headersObject(req: Request): Record<string, string> {
+  const out: Record<string, string> = {};
+  req.headers.forEach((v, k) => (out[k.toLowerCase()] = v));
+  return out;
+}
+
+/** Plivo webhooks are form-encoded; accept JSON too in case that ever changes. */
+async function readParams(req: Request): Promise<Params> {
+  const type = req.headers.get('content-type') ?? '';
+  const text = await req.text();
+  if (type.includes('application/json')) {
+    try {
+      const o = JSON.parse(text) as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)]));
+    } catch {
+      return {};
+    }
+  }
+  const out: Params = {};
+  for (const [k, v] of new URLSearchParams(text)) {
+    const prev = out[k];
+    out[k] = prev === undefined ? v : Array.isArray(prev) ? [...prev, v] : [prev, v];
+  }
+  return out;
+}
+
+const str = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v[0] : v);
+
+/** Constant-time comparison for the dashboard token. */
+function tokenMatches(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * CORS for the dashboard: only the Pages site (and its preview deployments, and localhost for
+ * development) may call the API from a browser. The preflight is cached for a day, so the extra
+ * round trip happens at most once per day per browser.
+ */
+function allowedOrigin(origin: string | null): string | null {
+  if (!origin) return null;
+  try {
+    const o = new URL(origin);
+    const dash = new URL(config.dashboardUrl);
+    if (o.origin === dash.origin) return origin;
+    if (o.protocol === 'https:' && o.hostname.endsWith(`.${dash.hostname}`)) return origin; // Pages previews
+    if (o.hostname === 'localhost' || o.hostname === '127.0.0.1') return origin;
+  } catch {
+    /* malformed Origin */
+  }
+  return null;
+}
+
+function withCors(res: Response, origin: string | null): Response {
+  if (!origin) return res;
+  const r = new Response(res.body, res);
+  r.headers.set('Access-Control-Allow-Origin', origin);
+  r.headers.set('Vary', 'Origin');
+  return r;
+}
+
+function callStub(env: Env, callUuid: string): DurableObjectStub {
+  return env.CALL_SESSION.get(env.CALL_SESSION.idFromName(callUuid));
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    try {
+      initConfig(env as unknown as Record<string, unknown>);
+      setLogLevel(config.logLevel);
+    } catch (err) {
+      logger.error({ stage: 'config', err: (err as Error).message }, 'Configuration error');
+      return json(500, { error: 'misconfigured', message: (err as Error).message });
+    }
+
+    const url = new URL(request.url);
+    // The Worker's own public origin is what Plivo calls and signs, unless explicitly overridden.
+    const base = config.publicBaseUrl || url.origin;
+    const path = url.pathname;
+
+    const corsOrigin = allowedOrigin(request.headers.get('origin'));
+
+    try {
+      if (path === '/' && request.method === 'GET') return Response.redirect(config.dashboardUrl, 302);
+
+      if ((path === '/api/call' || path === '/health') && request.method === 'OPTIONS') {
+        if (!corsOrigin) return new Response(null, { status: 403 });
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': corsOrigin,
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+            'Access-Control-Max-Age': '86400',
+            Vary: 'Origin',
+          },
+        });
+      }
+
+      if (path === '/health' && request.method === 'GET') {
+        return withCors(json(200, {
+          status: 'ok',
+          app: 'Chumma Call',
+          character: getCharacter().name,
+          mode: config.character.profanity,
+          model: config.gemini.model,
+          passwordRequired: !!config.dashboardToken,
+        }), corsOrigin);
+      }
+
+      if (path === '/api/call' && request.method === 'POST') {
+        // A browser on another site can't use the API; non-browser clients (curl) send no Origin.
+        if (request.headers.get('origin') && !corsOrigin) return json(403, { error: 'forbidden_origin' });
+        return withCors(await startCall(request, base), corsOrigin);
+      }
+
+      if (path === '/webhooks/plivo/answer' && request.method === 'POST') return await answer(request, url, base);
+
+      if (path === '/webhooks/plivo/status' && request.method === 'POST') return await status(request, url, base, env);
+
+      if (path.startsWith('/ws/call/')) {
+        const callUuid = decodeURIComponent(path.slice('/ws/call/'.length));
+        if (!callUuid) return new Response('Missing call id', { status: 400 });
+        // Plivo signs the stream URL exactly as we configured it in <Stream>.
+        if (config.plivo.verifySignatures && !verifyStreamSignature(streamUrlFor(callUuid, base), headersObject(request))) {
+          logger.warn({ stage: 'plivo_ws', callUuid }, 'Invalid stream signature, upgrade rejected');
+          return new Response('invalid signature', { status: 403 });
+        }
+        return callStub(env, callUuid).fetch(request);
+      }
+
+      return json(404, { error: 'not_found' });
+    } catch (err) {
+      logger.error({ stage: 'http', path, err: (err as Error).message }, 'Unhandled error');
+      return json(500, { error: 'internal_error' });
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
+async function startCall(request: Request, base: string): Promise<Response> {
+  // Optional password: enforced only when DASHBOARD_TOKEN is set. Without it, anyone who has the
+  // Worker URL can place calls, so the URL itself must stay private.
+  if (config.dashboardToken) {
+    const auth = request.headers.get('authorization') ?? '';
+    const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    if (!tokenMatches(given, config.dashboardToken)) {
+      logger.warn({ stage: 'call' }, 'Rejected /api/call with a wrong or missing access password');
+      return json(401, { error: 'unauthorized', message: 'Wrong access password.' });
+    }
+  }
+
+  let body: { phoneNumber?: unknown };
+  try {
+    body = (await request.json()) as { phoneNumber?: unknown };
+  } catch {
+    return json(400, { error: 'invalid_json', message: 'Body must be JSON: {"phoneNumber":"+91..."}' });
+  }
+  const v = validatePhone(body.phoneNumber, config.plivo.phoneNumber);
+  if (!v.ok) return json(400, { error: 'invalid_phone_number', message: v.error });
+
+  const t0 = Date.now();
+  try {
+    const res = await makeOutboundCall(v.number, base);
+    logger.info(
+      { stage: 'call', event: 'outbound_initiated', requestUuid: res.request_uuid, to: maskPhone(v.number), ms: Date.now() - t0 },
+      'Outbound call initiated',
+    );
+    return json(201, { requestUuid: res.request_uuid, status: 'queued', to: v.number, character: getCharacter().name });
+  } catch (err) {
+    if (err instanceof PlivoApiError) {
+      logger.error({ stage: 'call', event: 'outbound_failed', reason: err.reason, httpStatus: err.httpStatus, err: err.message }, 'Outbound call failed');
+      const code = err.reason === 'insufficient_credit' ? 402 : err.reason === 'rate_limited' ? 429 : err.httpStatus === 400 ? 400 : 502;
+      return json(code, { error: err.reason, message: err.message });
+    }
+    throw err;
+  }
+}
+
+async function answer(request: Request, url: URL, base: string): Promise<Response> {
+  const p = await readParams(request);
+  if (config.plivo.verifySignatures && !verifyWebhookSignature(`${base}${url.pathname}${url.search}`, p, headersObject(request))) {
+    logger.warn({ stage: 'webhook', path: url.pathname }, 'Invalid Plivo signature, rejected');
+    return json(403, { error: 'invalid signature' });
+  }
+  const callUuid = str(p.CallUUID);
+  if (!callUuid) {
+    logger.warn({ stage: 'webhook' }, 'Answer webhook without CallUUID');
+    return xml(buildHangupXml());
+  }
+  // Duplicate answer webhooks get the identical XML, so retries are harmless.
+  logger.info(
+    { stage: 'call', event: 'answered', callUuid, requestUuid: str(p.RequestUUID), callStatus: str(p.CallStatus), to: maskPhone(str(p.To)) },
+    'Call answered, returning <Stream> XML',
+  );
+  return xml(buildStreamXml(callUuid, base));
+}
+
+async function status(request: Request, url: URL, base: string, env: Env): Promise<Response> {
+  const p = await readParams(request);
+  if (config.plivo.verifySignatures && !verifyWebhookSignature(`${base}${url.pathname}${url.search}`, p, headersObject(request))) {
+    logger.warn({ stage: 'webhook', path: url.pathname }, 'Invalid Plivo signature, rejected');
+    return json(403, { error: 'invalid signature' });
+  }
+  const callUuid = str(p.CallUUID);
+  const event = str(p.Event);
+  const streamId = str(p.StreamID);
+
+  // Stream status callback. Live events are named e.g. "StartStream", "ClearedAudio" (docs say
+  // "started"/"failed"), so failure is matched loosely.
+  if (streamId) {
+    const failed = /fail/i.test(event ?? '');
+    logger[failed ? 'error' : 'info'](
+      { stage: 'plivo_ws', event: `stream_${event}`, callUuid, streamId, statusReason: str(p.StatusReason) },
+      `Stream ${event}`,
+    );
+    if (failed && callUuid) await callStub(env, callUuid).fetch('https://do/end', { method: 'POST', body: JSON.stringify({ reason: 'stream_failed', hangup: true }) });
+    return new Response('OK');
+  }
+
+  const callStatus = str(p.CallStatus);
+  const ended = event === 'Hangup' || ['completed', 'failed', 'busy', 'no-answer', 'timeout', 'cancel'].includes(callStatus ?? '');
+  if (ended) {
+    const cause = str(p.HangupCause);
+    logger[callStatus === 'completed' ? 'info' : 'warn'](
+      { stage: 'call', event: 'hangup', callUuid, callStatus, hangupCause: cause, duration: str(p.Duration), billDuration: str(p.BillDuration), totalCost: str(p.TotalCost) },
+      /credit/i.test(cause ?? '') ? 'Call ended: insufficient Plivo credit' : 'Call ended',
+    );
+    // Only answered calls have a session; for the rest the object simply has nothing to end.
+    if (callUuid && str(p.AnswerTime)) {
+      await callStub(env, callUuid).fetch('https://do/end', { method: 'POST', body: JSON.stringify({ reason: `hangup:${cause ?? callStatus}`, hangup: false }) });
+    }
+  } else {
+    logger.info({ stage: 'call', event: 'status', callUuid, requestUuid: str(p.RequestUUID), callEvent: event, callStatus }, `Call status: ${callStatus ?? event}`);
+  }
+  return new Response('OK');
+}

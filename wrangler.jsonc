@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Chumma Call. Worker names must be lowercase, so this is also the URL: https://chummacall.<account>.workers.dev
+  "name": "chummacall",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-22",
+  // Buffer, node:events, node:crypto (HMAC for Plivo signatures).
+  "compatibility_flags": ["nodejs_compat"],
+
+  // One Durable Object per phone call: holds the Plivo media socket, the STT socket and the
+  // conversation state for the whole call. SQLite-backed so it works on the Workers Free plan.
+  "durable_objects": {
+    "bindings": [{ "name": "CALL_SESSION", "class_name": "CallSessionDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CallSessionDO"] }],
+
+  // Non-secret settings. Secrets (API keys, DASHBOARD_TOKEN) go in via `npm run secrets`.
+  "vars": {
+    "GEMINI_MODEL": "gemini-3.1-flash-lite",
+    // The dashboard lives on Cloudflare Pages; it is the only browser origin allowed to call /api/*.
+    "DASHBOARD_URL": "https://chummacall.pages.dev",
+    "CHARACTER_PROFANITY": "full",
+    "LOG_LEVEL": "info"
+  },
+
+  // Keep structured logs in the Cloudflare dashboard (Workers → Logs) and `wrangler tail`.
+  "observability": { "enabled": true }
+}

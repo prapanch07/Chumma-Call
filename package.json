@@ -1,0 +1,35 @@
+{
+  "name": "chummacall",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chumma Call: AI prank-call agent with voice characters, on Cloudflare Workers (Plivo + Plivo STT + Gemini + ElevenLabs)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "npm run deploy:worker && npm run deploy:dashboard",
+    "secrets": "node scripts/push-secrets.mjs",
+    "logs": "wrangler tail --format pretty",
+    "types": "wrangler types",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "tsx --test test/*.test.ts",
+    "check:apis": "tsx --env-file=.env scripts/check-apis.ts",
+    "tunnel": "ngrok http 8787",
+    "deploy:worker": "wrangler deploy",
+    "deploy:dashboard": "wrangler pages deploy public --project-name chummacall --branch main --commit-dirty=true"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.176.2",
+    "ws": "^8.23.4"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

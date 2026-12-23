@@ -2,7 +2,7 @@
  * Cloudflare Worker entry point: the call server. The dashboard is a static site on Cloudflare
  * Pages (DASHBOARD_URL) that calls /api/* cross-origin.
  *
- *   GET  /                         redirect to the dashboard
+ *   GET  /                         dashboard (static asset, same file as the Pages site)
  *   POST /api/call                 start an outbound call   (dashboard; DASHBOARD_TOKEN if set)
  *   POST /webhooks/plivo/answer    answer_url → <Stream> XML (Plivo, signed)
  *   POST /webhooks/plivo/status    ring/hangup + stream status (Plivo, signed)
@@ -23,6 +23,7 @@ import {
   verifyWebhookSignature,
 } from './services/plivo.js';
 import { validatePhone } from './util/phone.js';
+import { decodeScenario, encodeScenario, isEmptyScenario, sanitizeScenario } from './util/scenario.js';
 
 export { CallSessionDO } from './callSessionDO.js';
 
@@ -117,8 +118,6 @@ export default {
     const corsOrigin = allowedOrigin(request.headers.get('origin'));
 
     try {
-      if (path === '/' && request.method === 'GET') return Response.redirect(config.dashboardUrl, 302);
-
       if ((path === '/api/call' || path === '/health') && request.method === 'OPTIONS') {
         if (!corsOrigin) return new Response(null, { status: 403 });
         return new Response(null, {
@@ -150,7 +149,7 @@ export default {
         return withCors(await startCall(request, base), corsOrigin);
       }
 
-      if (path === '/webhooks/plivo/answer' && request.method === 'POST') return await answer(request, url, base);
+      if (path === '/webhooks/plivo/answer' && request.method === 'POST') return await answer(request, url, base, env);
 
       if (path === '/webhooks/plivo/status' && request.method === 'POST') return await status(request, url, base, env);
 
@@ -185,20 +184,30 @@ async function startCall(request: Request, base: string): Promise<Response> {
     }
   }
 
-  let body: { phoneNumber?: unknown };
+  let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as { phoneNumber?: unknown };
+    body = (await request.json()) as Record<string, unknown>;
   } catch {
     return json(400, { error: 'invalid_json', message: 'Body must be JSON: {"phoneNumber":"+91..."}' });
   }
   const v = validatePhone(body.phoneNumber, config.plivo.phoneNumber);
   if (!v.ok) return json(400, { error: 'invalid_phone_number', message: v.error });
 
+  const scenario = sanitizeScenario(body);
   const t0 = Date.now();
   try {
-    const res = await makeOutboundCall(v.number, base);
+    const res = await makeOutboundCall(v.number, base, isEmptyScenario(scenario) ? undefined : `ctx=${encodeScenario(scenario)}`);
     logger.info(
-      { stage: 'call', event: 'outbound_initiated', requestUuid: res.request_uuid, to: maskPhone(v.number), ms: Date.now() - t0 },
+      {
+        stage: 'call',
+        event: 'outbound_initiated',
+        requestUuid: res.request_uuid,
+        to: maskPhone(v.number),
+        hasTargetName: !!scenario.targetName,
+        hasCallerName: !!scenario.callerName,
+        hasReason: !!scenario.reason,
+        ms: Date.now() - t0,
+      },
       'Outbound call initiated',
     );
     return json(201, { requestUuid: res.request_uuid, status: 'queued', to: v.number, character: getCharacter().name });
@@ -212,7 +221,7 @@ async function startCall(request: Request, base: string): Promise<Response> {
   }
 }
 
-async function answer(request: Request, url: URL, base: string): Promise<Response> {
+async function answer(request: Request, url: URL, base: string, env: Env): Promise<Response> {
   const p = await readParams(request);
   if (config.plivo.verifySignatures && !verifyWebhookSignature(`${base}${url.pathname}${url.search}`, p, headersObject(request))) {
     logger.warn({ stage: 'webhook', path: url.pathname }, 'Invalid Plivo signature, rejected');
@@ -222,6 +231,11 @@ async function answer(request: Request, url: URL, base: string): Promise<Respons
   if (!callUuid) {
     logger.warn({ stage: 'webhook' }, 'Answer webhook without CallUUID');
     return xml(buildHangupXml());
+  }
+  // Hand the dashboard's scenario to this call's Durable Object before the media stream opens.
+  const scenario = decodeScenario(url.searchParams.get('ctx'));
+  if (!isEmptyScenario(scenario)) {
+    await callStub(env, callUuid).fetch('https://do/scenario', { method: 'POST', body: JSON.stringify(scenario) });
   }
   // Duplicate answer webhooks get the identical XML, so retries are harmless.
   logger.info(

@@ -85,12 +85,13 @@ export interface MakeCallResult {
  * Place an outbound call. Plivo answers immediately with `request_uuid` only; the CallUUID arrives
  * later in the ring/answer/hangup webhooks (which also carry RequestUUID so we can correlate).
  */
-export async function makeOutboundCall(to: string, baseUrl: string): Promise<MakeCallResult> {
+export async function makeOutboundCall(to: string, baseUrl: string, answerQuery?: string): Promise<MakeCallResult> {
   const base = baseUrl;
   return plivoFetch<MakeCallResult>('POST', '/Call/', {
     from: config.plivo.phoneNumber,
     to,
-    answer_url: `${base}/webhooks/plivo/answer`,
+    // Extra per-call data rides on the answer URL; Plivo signs the full URL including the query.
+    answer_url: `${base}/webhooks/plivo/answer${answerQuery ? `?${answerQuery}` : ''}`,
     answer_method: 'POST',
     ring_url: `${base}/webhooks/plivo/status`,
     ring_method: 'POST',

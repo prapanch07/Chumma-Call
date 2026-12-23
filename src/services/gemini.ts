@@ -70,6 +70,12 @@ function thinkingLevel(): ThinkingLevel | undefined {
 const SENTENCE_END = /(?:[?!।]+|(?<!\.)\.(?!\.))["')\]]*\s+|\n+/g;
 /** Don't send tiny fragments ("ആ!") to TTS on their own: they cost a request and sound choppy. */
 const MIN_SENTENCE_CHARS = 12;
+/**
+ * The FIRST piece of a reply may be shorter and may end at a comma: the prompt asks for a quick
+ * 2–4 word reaction ("എടാ മോനേ,") so the voice can start while the rest is still generating.
+ */
+const FIRST_PIECE_END = /(?:[,?!।]+|(?<!\.)\.(?!\.))["')\]]*\s+|\n+/g;
+const MIN_FIRST_PIECE_CHARS = 6;
 const LONG_CLAUSE_CHARS = 90;
 
 function cleanForSpeech(s: string): string {
@@ -87,16 +93,20 @@ function cleanForSpeech(s: string): string {
  */
 export class SentenceSplitter {
   private buf = '';
+  private emitted = 0;
 
   push(chunk: string): string[] {
     this.buf += chunk;
     const out: string[] = [];
     for (;;) {
       let cut = -1;
-      SENTENCE_END.lastIndex = 0;
-      for (let m = SENTENCE_END.exec(this.buf); m; m = SENTENCE_END.exec(this.buf)) {
+      const first = this.emitted === 0;
+      const re = first ? FIRST_PIECE_END : SENTENCE_END;
+      const min = first ? MIN_FIRST_PIECE_CHARS : MIN_SENTENCE_CHARS;
+      re.lastIndex = 0;
+      for (let m = re.exec(this.buf); m; m = re.exec(this.buf)) {
         const end = m.index + m[0].length;
-        if (cleanForSpeech(this.buf.slice(0, end)).length >= MIN_SENTENCE_CHARS) {
+        if (cleanForSpeech(this.buf.slice(0, end)).length >= min) {
           cut = end;
           break;
         }
@@ -108,7 +118,10 @@ export class SentenceSplitter {
       if (cut < 0) break;
       const sentence = cleanForSpeech(this.buf.slice(0, cut));
       this.buf = this.buf.slice(cut);
-      if (sentence) out.push(sentence);
+      if (sentence) {
+        out.push(sentence);
+        this.emitted++;
+      }
     }
     return out;
   }
@@ -125,12 +138,85 @@ export interface ReplyStreamStats {
   firstTokenMs?: number;
   totalMs?: number;
   chars: number;
+  /** True when a second (hedged) request was fired because the first was slow to start. */
+  hedged?: boolean;
+}
+
+type Chunk = { text?: string; candidates?: { finishReason?: string }[] };
+interface StartedStream {
+  it: AsyncIterator<Chunk>;
+  /** First chunk that carried text (undefined if the stream ended without any). */
+  first?: Chunk;
+  finishReason?: string;
+  ac: AbortController;
+}
+
+/** Open one streaming request and wait for its first text chunk. */
+async function startStream(contents: Content[], systemPrompt: string, signal: AbortSignal, ac: AbortController): Promise<StartedStream> {
+  const level = thinkingLevel();
+  const stream = await ai().models.generateContentStream({
+    model: config.gemini.model,
+    contents,
+    config: {
+      systemInstruction: systemPrompt,
+      temperature: config.gemini.temperature,
+      maxOutputTokens: config.gemini.maxOutputTokens,
+      ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}),
+      ...(safetySettings() ? { safetySettings: safetySettings() } : {}),
+      abortSignal: anySignal([signal, ac.signal]),
+    },
+  });
+  const it = (stream as AsyncIterable<Chunk>)[Symbol.asyncIterator]();
+  let finishReason: string | undefined;
+  for (;;) {
+    const r = await it.next();
+    if (r.done) return { it, finishReason, ac };
+    finishReason = r.value.candidates?.[0]?.finishReason ?? finishReason;
+    if (r.value.text) return { it, first: r.value, finishReason, ac };
+  }
+}
+
+type Settled = { ok: true; v: StartedStream } | { ok: false; e: unknown };
+const settle = (p: Promise<StartedStream>): Promise<Settled> => p.then((v) => ({ ok: true as const, v }), (e) => ({ ok: false as const, e }));
+
+/**
+ * Hedged start: Gemini occasionally takes 3–4 s to begin a reply while it usually takes < 1 s.
+ * If the first request hasn't produced text after GEMINI_HEDGE_MS, a second identical request is
+ * fired and whichever produces text first wins; the other is aborted. This trims the slow tail
+ * without doubling cost on normal turns.
+ */
+async function startHedged(contents: Content[], systemPrompt: string, signal: AbortSignal, stats: ReplyStreamStats): Promise<StartedStream> {
+  const acA = new AbortController();
+  const pA = settle(startStream(contents, systemPrompt, signal, acA));
+  const hedgeMs = config.gemini.hedgeAfterMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hedge = hedgeMs > 0 ? new Promise<'hedge'>((r) => (timer = setTimeout(() => r('hedge'), hedgeMs))) : new Promise<never>(() => {});
+
+  const firstRace = await Promise.race([pA, hedge]);
+  clearTimeout(timer);
+  if (firstRace !== 'hedge') {
+    if (firstRace.ok) return firstRace.v;
+    throw firstRace.e;
+  }
+
+  stats.hedged = true;
+  const acB = new AbortController();
+  const pB = settle(startStream(contents, systemPrompt, signal, acB));
+  // First success wins; if one fails, wait for the other.
+  const a = pA.then((r) => ({ ...r, who: 'A' as const }));
+  const b = pB.then((r) => ({ ...r, who: 'B' as const }));
+  const first = await Promise.race([a, b]);
+  const winner = first.ok ? first : await (first.who === 'A' ? b : a);
+  if (!winner.ok) throw winner.e;
+  // Abort the loser (now, or whenever it finishes starting).
+  (winner.who === 'A' ? acB : acA).abort();
+  return winner.v;
 }
 
 /**
  * Stream a reply and yield speakable sentences as soon as each is complete.
- * Aborting `signal` stops consuming the stream (barge-in). Retries once on 429/503 if nothing
- * has been yielded yet, since a retry after partial speech would repeat words.
+ * Aborting `signal` stops consuming the stream (barge-in). Retries once on 429/503/timeout if
+ * nothing has been yielded yet, since a retry after partial speech would repeat words.
  */
 export async function* streamReplySentences(
   systemPrompt: string,
@@ -143,42 +229,35 @@ export async function* streamReplySentences(
   let yieldedAny = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
+    // Overall guard on time-to-first-token (covers both hedged requests).
     const firstTokenTimer = new AbortController();
     const timeout = setTimeout(() => firstTokenTimer.abort(), config.gemini.firstTokenTimeoutMs);
-    const combined = anySignal([signal, firstTokenTimer.signal]);
+    const guarded = anySignal([signal, firstTokenTimer.signal]);
     const splitter = new SentenceSplitter();
+    let ac: AbortController | undefined;
     try {
-      const level = thinkingLevel();
-      const stream = await ai().models.generateContentStream({
-        model: config.gemini.model,
-        contents,
-        config: {
-          systemInstruction: systemPrompt,
-          temperature: config.gemini.temperature,
-          maxOutputTokens: config.gemini.maxOutputTokens,
-          ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}),
-          ...(safetySettings() ? { safetySettings: safetySettings() } : {}),
-          abortSignal: combined,
-        },
-      });
-
-      let finishReason: string | undefined;
-      for await (const chunk of stream) {
-        if (signal.aborted) return;
-        finishReason = chunk.candidates?.[0]?.finishReason ?? finishReason;
+      const st = await startHedged(contents, systemPrompt, guarded, stats);
+      ac = st.ac;
+      clearTimeout(timeout);
+      let finishReason = st.finishReason;
+      const handle = function* (chunk: Chunk): Generator<string> {
         const t = chunk.text;
-        if (!t) continue;
-        if (stats.firstTokenMs === undefined) {
-          stats.firstTokenMs = Math.round(performance.now() - started);
-          clearTimeout(timeout);
-        }
+        if (!t) return;
+        if (stats.firstTokenMs === undefined) stats.firstTokenMs = Math.round(performance.now() - started);
         stats.chars += t.length;
         for (const sentence of splitter.push(t)) {
           yieldedAny = true;
           yield sentence;
         }
+      };
+      if (st.first) yield* handle(st.first);
+      for (;;) {
+        if (signal.aborted) return;
+        const r = await st.it.next();
+        if (r.done) break;
+        finishReason = r.value.candidates?.[0]?.finishReason ?? finishReason;
+        yield* handle(r.value);
       }
-      clearTimeout(timeout);
       const rest = splitter.flush();
       if (rest) {
         yieldedAny = true;
@@ -189,13 +268,15 @@ export async function* streamReplySentences(
       return;
     } catch (err) {
       clearTimeout(timeout);
+      ac?.abort();
       if (signal.aborted) return; // barge-in, not an error
-      const ge = firstTokenTimer.signal.aborted && stats.firstTokenMs === undefined
-        ? new GeminiError(`No token from Gemini within ${config.gemini.firstTokenTimeoutMs} ms`, 'timeout')
-        : toGeminiError(err);
+      const ge =
+        firstTokenTimer.signal.aborted && stats.firstTokenMs === undefined
+          ? new GeminiError(`No token from Gemini within ${config.gemini.firstTokenTimeoutMs} ms`, 'timeout')
+          : toGeminiError(err);
       const retryable = ge.kind === 'rate_limited' || ge.kind === 'unavailable' || ge.kind === 'timeout';
       if (attempt === 0 && retryable && !yieldedAny) {
-        await new Promise((r) => setTimeout(r, 400 + Math.random() * 400));
+        await new Promise((r) => setTimeout(r, 250));
         stats.firstTokenMs = undefined;
         continue;
       }

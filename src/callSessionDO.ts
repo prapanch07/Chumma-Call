@@ -17,6 +17,7 @@ import { logger, setLogLevel } from './logger.js';
 import { CallSession } from './call/session.js';
 import { PlivoStream } from './call/plivoStream.js';
 import { openWorkerSocket, wrapStandardWebSocket } from './platform/socket.js';
+import { sanitizeScenario, type CallScenario } from './util/scenario.js';
 
 export class CallSessionDO extends DurableObject<Env> {
   private session?: CallSession;
@@ -34,18 +35,33 @@ export class CallSessionDO extends DurableObject<Env> {
       const callUuid = decodeURIComponent(url.pathname.slice('/ws/call/'.length));
       const log = logger.child({ callUuid });
 
+      // Read storage BEFORE accept(): once the socket is accepted, an await here would let Plivo's
+      // first messages (the `start` event) arrive before any listener is attached.
+      const needSession = !this.session || this.session.phase === 'ended';
+      const scenario = needSession ? ((await this.ctx.storage.get<CallScenario>('scenario')) ?? {}) : {};
+
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
       server.binaryType = 'arraybuffer';
       server.accept();
 
-      if (!this.session || this.session.phase === 'ended') {
-        this.session = new CallSession(callUuid, getCharacter(), log, {}, openWorkerSocket);
-        log.info({ stage: 'call', event: 'session_created' }, 'Call session created');
+      let session = this.session;
+      if (needSession || !session) {
+        session = this.session = new CallSession(callUuid, getCharacter(), log, {}, openWorkerSocket, scenario);
+        log.info(
+          { stage: 'call', event: 'session_created', hasTargetName: !!scenario.targetName, hasCallerName: !!scenario.callerName, hasReason: !!scenario.reason },
+          'Call session created',
+        );
       }
       log.info({ stage: 'plivo_ws', event: 'connected' }, 'Plivo media WebSocket connected');
-      this.session.attachStream(new PlivoStream(wrapStandardWebSocket(server), log));
+      session.attachStream(new PlivoStream(wrapStandardWebSocket(server), log));
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Dashboard scenario for this call, forwarded by the answer webhook (before the stream opens).
+    if (url.pathname === '/scenario' && request.method === 'POST') {
+      await this.ctx.storage.put('scenario', sanitizeScenario((await request.json()) as Record<string, unknown>));
+      return new Response('ok');
     }
 
     // Hangup / stream-failure notification forwarded from the status webhook.

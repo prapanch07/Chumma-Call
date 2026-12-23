@@ -3,8 +3,18 @@
 Type a phone number in the dashboard and press **Call now**. The number rings, and when it's answered, an AI character talks to the caller. The first character is **Thangan Chettan**, who talks to the caller in Malayalam using your ElevenLabs voice.
 
 The whole thing runs on Cloudflare:
-- **Dashboard:** a static page on Cloudflare Pages, at **https://chummacall.pages.dev**.
-- **Call server:** a Cloudflare Worker, at `https://chummacall.<account>.workers.dev`. Opening its root address redirects to the dashboard.
+- **Dashboard:** the same static page at two addresses:
+  - The Worker's own address, `https://chummacall.<account>.workers.dev`. **Use this one**: some Indian ISPs drop connections to `*.pages.dev`.
+  - Cloudflare Pages, at https://chummacall.pages.dev.
+- **Call server:** the same Worker handles `/api/*`, the Plivo webhooks and the audio.
+
+**Dashboard fields:**
+- **Phone number** (required).
+- **Their name:** the call opens with "ഹലോ, {name} അല്ലേ?".
+- **Caller's name:** who the character says it is, e.g. "ഞാൻ {caller} ആണ് വിളിക്കുന്നത്". The receiver's phone only shows your Plivo number.
+- **Reason for calling:** what the character brings up and keeps steering back to.
+
+The three name and reason fields are optional.
 
 ```
 Dashboard (Pages) ──POST /api/call (CORS)──► Worker ──► Plivo Call API ──► phone rings
@@ -87,8 +97,8 @@ npx wrangler dev --var PUBLIC_BASE_URL:https://xxxx.ngrok-free.app   # terminal 
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/` | Redirects to the dashboard (`DASHBOARD_URL`) |
-| POST | `/api/call` | `{"phoneNumber":"+91…"}`, plus `Authorization: Bearer <DASHBOARD_TOKEN>` if a token is set |
+| GET | `/` | Dashboard (static asset) |
+| POST | `/api/call` | `{"phoneNumber":"+91…","targetName":"…","callerName":"…","reason":"…"}`, plus `Authorization: Bearer <DASHBOARD_TOKEN>` if a token is set |
 | POST | `/webhooks/plivo/answer` | Returns the `<Stream>` XML (Plivo-signed) |
 | POST | `/webhooks/plivo/status` | Ring/hangup and stream status (Plivo-signed) |
 | GET | `/health` | Status, model and character mode |

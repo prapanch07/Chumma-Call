@@ -16,7 +16,8 @@
  * interim fragments.
  */
 import { config } from '../config.js';
-import type { Character } from '../character.js';
+import { buildCallPersona, type Character } from '../character.js';
+import type { CallScenario } from '../util/scenario.js';
 import type { Logger } from '../logger.js';
 import { streamReplySentences, GeminiError, type ChatMessage, type ReplyStreamStats } from '../services/gemini.js';
 import { streamTts, TtsError, type TtsStats } from '../services/elevenlabs.js';
@@ -102,7 +103,16 @@ export class CallSession {
     readonly meta: { from?: string; to?: string; requestUuid?: string },
     /** How to open outbound WebSockets (Workers fetch-upgrade in production). */
     private readonly openSocket: SocketOpener,
-  ) {}
+    /** Dashboard details for this call: target name, the character's name, reason for calling. */
+    scenario: CallScenario = {},
+  ) {
+    const persona = buildCallPersona(character, scenario);
+    this.systemPrompt = persona.systemPrompt;
+    this.openingLine = persona.openingLine;
+  }
+
+  private readonly systemPrompt: string;
+  private readonly openingLine: string;
 
   // ------------------------------------------------------------------------------------------
   // Wiring
@@ -171,8 +181,8 @@ export class CallSession {
     stt.connect();
 
     // Seed history so Gemini knows it already greeted (contents must begin with a user turn).
-    this.history.push({ role: 'user', text: '(ഫോൺ കോൾ കണക്റ്റ് ആയി)' }, { role: 'model', text: this.character.greeting });
-    void this.speakScripted(this.character.greeting, false, false);
+    this.history.push({ role: 'user', text: '(ഫോൺ കോൾ കണക്റ്റ് ആയി)' }, { role: 'model', text: this.openingLine });
+    void this.speakScripted(this.openingLine, false, false);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -309,7 +319,7 @@ export class CallSession {
     this.log.info({ stage: 'llm', event: 'request', model: config.gemini.model, historyMessages: this.history.length }, 'Gemini request');
     const producer = (async () => {
       try {
-        for await (const s of streamReplySentences(this.character.systemPrompt, this.history, llmSignal, llmStats)) {
+        for await (const s of streamReplySentences(this.systemPrompt, this.history, llmSignal, llmStats)) {
           if (m.llmFirstSentenceMs === undefined) m.llmFirstSentenceMs = Math.round(performance.now() - turnEndAt);
           fullReply.push(s);
           sentences.push(s);
@@ -335,6 +345,7 @@ export class CallSession {
           event: 'response',
           firstTokenMs: llmStats.firstTokenMs,
           totalMs: llmStats.totalMs,
+          hedged: !!llmStats.hedged,
           chars: llmStats.chars,
           sentences: fullReply.length,
           ...(config.logConversation ? { text: fullReply.join(' ') } : {}),

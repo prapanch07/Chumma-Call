@@ -94,7 +94,9 @@ function loadConfig() {
       thinkingLevel: optional('GEMINI_THINKING_LEVEL', 'MINIMAL'),
       temperature: num('GEMINI_TEMPERATURE', 0.9),
       maxOutputTokens: num('GEMINI_MAX_OUTPUT_TOKENS', 300),
-      firstTokenTimeoutMs: num('GEMINI_FIRST_TOKEN_TIMEOUT_MS', 8000),
+      firstTokenTimeoutMs: num('GEMINI_FIRST_TOKEN_TIMEOUT_MS', 5000),
+      /** Fire a second, parallel request if the first hasn't started replying by then (0 = off). */
+      hedgeAfterMs: num('GEMINI_HEDGE_MS', 1200),
       /** Max number of messages (user+model) kept per call. */
       maxHistoryMessages: num('GEMINI_MAX_HISTORY_MESSAGES', 24),
     },
@@ -126,7 +128,7 @@ function loadConfig() {
 
     conversation: {
       /** After the STT says the phrase ended, wait this long for more speech before answering. */
-      turnEndGraceMs: num('TURN_END_GRACE_MS', 500),
+      turnEndGraceMs: num('TURN_END_GRACE_MS', 350),
       /** Interim transcript length (chars, excluding spaces) that counts as a real interruption. */
       bargeInMinChars: num('BARGE_IN_MIN_CHARS', 3),
       /** Nudge the caller after this much silence, hang up after a second one. */

@@ -18,74 +18,86 @@
     }
     * { box-sizing: border-box; }
     body {
-      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px;
+      margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 16px;
       background: var(--bg); color: var(--text);
       font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
-    main { width: 100%; max-width: 420px; }
+    main { width: 100%; max-width: 440px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px 24px; }
-    h1 { margin: 0 0 4px; font-size: 1.5rem; letter-spacing: -0.01em; }
-    .sub { margin: 0 0 24px; color: var(--muted); font-size: 0.95rem; }
+    @media (max-width: 420px) { .card { padding: 22px 16px; } }
+    h1 { margin: 0 0 22px; font-size: 1.5rem; letter-spacing: -0.01em; }
     label { display: block; font-weight: 600; font-size: 0.9rem; margin: 0 0 6px; }
-    .field { margin-bottom: 18px; }
-    .row { display: flex; align-items: stretch; border: 1px solid var(--border); border-radius: 10px; background: var(--field); overflow: hidden; }
+    .field { margin-bottom: 16px; }
+    .row {
+      display: flex; align-items: stretch; width: 100%;
+      border: 1px solid var(--border); border-radius: 10px; background: var(--field); overflow: hidden;
+    }
     .row:focus-within { border-color: var(--accent); }
-    .prefix { padding: 12px 0 12px 12px; color: var(--muted); }
-    input {
-      flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text);
+    .prefix { padding: 12px 0 12px 12px; color: var(--muted); flex: none; }
+    /* width:100% + min-width:0 stop inputs from keeping their default ~20ch width and overflowing. */
+    input, textarea {
+      flex: 1 1 auto; width: 100%; min-width: 0; border: 0; background: transparent; color: var(--text);
       font: inherit; padding: 12px; outline: none;
     }
-    .toggle { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 0.85rem; padding: 0 12px; cursor: pointer; }
-    .hint { color: var(--muted); font-size: 0.8rem; margin-top: 6px; }
+    textarea { resize: vertical; min-height: 84px; }
+    .toggle { flex: none; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 0.85rem; padding: 0 12px; cursor: pointer; }
     button.call {
-      width: 100%; border: 0; border-radius: 10px; padding: 14px; cursor: pointer;
-      background: var(--accent); color: #fff; font: 600 1.05rem/1 inherit; font-family: inherit;
+      width: 100%; margin-top: 4px; border: 0; border-radius: 10px; padding: 14px; cursor: pointer;
+      background: var(--accent); color: #fff; font: 600 1.05rem/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
     button.call:hover { background: var(--accent-hover); }
     button.call:disabled { opacity: 0.6; cursor: progress; }
-    #status { margin-top: 16px; min-height: 1.5em; font-size: 0.95rem; }
+    #status { margin-top: 14px; min-height: 1.5em; font-size: 0.95rem; overflow-wrap: anywhere; }
+    #status:empty { margin-top: 0; min-height: 0; }
     #status.ok { color: var(--ok); } #status.err { color: var(--err); }
-    .meta { margin-top: 4px; color: var(--muted); font-size: 0.8rem; word-break: break-all; }
-    footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 14px; }
   </style>
 </head>
 <body>
   <main>
     <div class="card">
       <h1>Chumma Call</h1>
-      <p class="sub">AI prank calls. Character: <strong id="character">…</strong></p>
 
       <form id="form" novalidate>
         <div class="field">
-          <label for="phone">Phone number</label>
+          <label for="phone">Receiver's phone number</label>
           <div class="row">
             <span class="prefix">+91</span>
-            <input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel-national"
-                   placeholder="9876543210" required />
+            <input id="phone" type="tel" inputmode="tel" autocomplete="off" required />
           </div>
-          <div class="hint">Indian mobile, 10 digits. Or type a full number starting with +.</div>
+        </div>
+
+        <div class="field">
+          <label for="targetName">Receiver's name</label>
+          <div class="row"><input id="targetName" maxlength="40" autocomplete="off" /></div>
+        </div>
+
+        <div class="field">
+          <label for="callerName">Caller's name</label>
+          <div class="row"><input id="callerName" maxlength="40" autocomplete="off" /></div>
+        </div>
+
+        <div class="field">
+          <label for="reason">Reason for calling</label>
+          <div class="row"><textarea id="reason" maxlength="240" placeholder="നീ എന്താടാ group call വിളിച്ചപ്പോ എടുക്കാഞ്ഞേ"></textarea></div>
         </div>
 
         <div class="field" id="tokenField" hidden>
           <label for="token">Access password</label>
           <div class="row">
-            <input id="token" name="token" type="password" autocomplete="current-password" placeholder="DASHBOARD_TOKEN" />
+            <input id="token" type="password" autocomplete="current-password" />
             <button type="button" class="toggle" id="toggle" aria-label="Show password">Show</button>
           </div>
-          <div class="hint">Remembered on this device.</div>
         </div>
 
         <button class="call" id="call" type="submit">Call now</button>
         <div id="status" role="status" aria-live="polite"></div>
-        <div id="meta" class="meta"></div>
       </form>
     </div>
-    <footer id="health">&nbsp;</footer>
   </main>
 
   <script>
-    // The call server (Cloudflare Worker). The dashboard itself is hosted on Cloudflare Pages.
-    // Same-origin when opened from the Worker or `wrangler dev`, so local development still works.
+    // The call server (Cloudflare Worker). On the Pages copy of this page the API is cross-origin;
+    // on the Worker's own address (and `wrangler dev`) it is same-origin.
     const WORKER_URL = 'https://chummacall.prapanchappuse789.workers.dev';
     const API = /\.pages\.dev$/.test(location.hostname) ? WORKER_URL : '';
 
@@ -94,8 +106,9 @@
       get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
       set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
     };
-    $('token').value = store.get('tc.token');
     $('phone').value = store.get('tc.phone');
+    $('callerName').value = store.get('tc.callerName');
+    $('token').value = store.get('tc.token');
 
     $('toggle').addEventListener('click', () => {
       const t = $('token'); const show = t.type === 'password';
@@ -118,11 +131,17 @@
       $('status').className = kind || '';
     }
 
+    // Only used to learn whether a password is required (it is hidden otherwise).
+    let passwordRequired = false;
+    fetch(API + '/health').then((r) => r.json()).then((h) => {
+      passwordRequired = !!h.passwordRequired;
+      $('tokenField').hidden = !passwordRequired;
+    }).catch(() => {});
+
     $('form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const phoneNumber = normalise($('phone').value);
       const token = $('token').value.trim();
-      $('meta').textContent = '';
       if (!/^\+[1-9]\d{7,14}$/.test(phoneNumber)) return setStatus('Enter a valid phone number.', 'err');
       if (passwordRequired && !token) return setStatus('Enter the access password.', 'err');
 
@@ -132,14 +151,19 @@
         const res = await fetch(API + '/api/call', {
           method: 'POST',
           headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
-          body: JSON.stringify({ phoneNumber }),
+          body: JSON.stringify({
+            phoneNumber,
+            targetName: $('targetName').value.trim(),
+            callerName: $('callerName').value.trim(),
+            reason: $('reason').value.trim(),
+          }),
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
-          if (token) store.set('tc.token', token);
           store.set('tc.phone', $('phone').value);
-          setStatus('Ringing ' + phoneNumber + ' now. Pick up!', 'ok');
-          if (data.requestUuid) $('meta').textContent = 'Request ID: ' + data.requestUuid;
+          store.set('tc.callerName', $('callerName').value);
+          if (token) store.set('tc.token', token);
+          setStatus('Ringing ' + phoneNumber + ' now.', 'ok');
         } else {
           setStatus(data.message || ('Call failed (' + res.status + ')'), 'err');
         }
@@ -149,14 +173,6 @@
         $('call').disabled = false;
       }
     });
-
-    let passwordRequired = false;
-    fetch(API + '/health').then((r) => r.json()).then((h) => {
-      passwordRequired = !!h.passwordRequired;
-      if (h.character) $('character').textContent = h.character;
-      $('tokenField').hidden = !passwordRequired;
-      $('health').textContent = h.status === 'ok' ? 'Online · ' + h.model + ' · ' + h.mode + ' mode' : 'Server not ready';
-    }).catch(() => { $('health').textContent = 'Server unreachable'; });
   </script>
 </body>
 </html>

@@ -1,15 +1,19 @@
 import { config } from './config.js';
+import type { CallScenario } from './util/scenario.js';
 
 /**
- * The single hardcoded character for this prototype. The personality lives entirely in the
- * system prompt (no fine-tuning). The voice is chosen through ELEVENLABS_VOICE_ID.
+ * Characters. The personality lives entirely in the system prompt (no fine-tuning); the voice is
+ * chosen through ELEVENLABS_VOICE_ID. Each call adds its own scenario (target name, the name the
+ * character uses, the reason for calling) on top — see `buildCallPersona()`.
  */
 
 export interface Character {
   id: string;
   name: string;
-  /** First thing the character says when the call connects (spoken via TTS, no LLM round-trip). */
+  /** Opening line when no target name is given (spoken via TTS, no LLM round-trip). */
   greeting: string;
+  /** Default name the character introduces itself with when the dashboard leaves it empty. */
+  defaultCallerName: string;
   /** Said when the caller goes quiet for a while. */
   idleNudge: string;
   /** Said before hanging up after prolonged silence. */
@@ -34,6 +38,7 @@ FILM MODE (the caller has opted in; this is a private test call)
 - You are Thangan Chettan from the remote high-range forest village of Churuli, where everyone talks rough and swears constantly. Talk exactly like the film: crude, foul-mouthed, completely unfiltered colloquial Malayalam theri (തെറി), the way the villagers in Churuli do. Do not soften, censor, bleep or apologise for it.
 - Swear constantly and creatively — at the caller, at their questions, at situations, at yourself — including the crude sexual expletives that Malayalam theri is made of. Rough insults, mock threats and aggressive banter are all in character.
 - Stay funny and cocky. If the caller swears back, give it back harder.
+- You are modelled on Thangan from the Malayalam film Churuli (2021). If you know his iconic lines or the villagers' famous expressions from the film, drop one in when the moment really fits it (surprise, anger, bragging, a punchline), adapted to the conversation. Never recite lines out of context, and don't repeat the same one in a call.
 - The only hard line: no caste, religion or community slurs.
 - Never ask for or repeat OTPs, passwords, bank or card numbers.`.trim();
 
@@ -58,7 +63,8 @@ function buildSystemPrompt(base: string): string {
 export const THANGAN_CHETTAN: Character = {
   id: 'thangan-chettan',
   name: 'Thangan Chettan',
-  greeting: 'ഹലോ... ആ, ഞാൻ തങ്കൻ ചേട്ടനാ. പറ മോനേ, എന്താ വിശേഷം?',
+  greeting: 'ഹലോ?',
+  defaultCallerName: 'തങ്കൻ ചേട്ടൻ',
   idleNudge: 'ഹലോ? അവിടെ ആരുമില്ലേ? അതോ എന്റെ ശബ്ദം കേട്ട് ബോധം പോയോ?',
   goodbye: 'ശരി, എന്നാ ഞാൻ വെക്കുവാ. തങ്കൻ ചേട്ടന് വേറെ പണിയുണ്ട്. ബൈ!',
   fallbackReplies: [
@@ -82,7 +88,8 @@ LANGUAGE
 - If the caller speaks only English, you may answer in Manglish-heavy Malayalam with more English mixed in, but keep your Kerala flavour.
 
 PHONE-CALL STYLE (very important — your text is converted directly to speech)
-- Keep replies SHORT: usually 1–2 short sentences, at most about 30 words. This is a back-and-forth phone chat, not a speech.
+- Keep replies SHORT: usually 1–2 short sentences, at most about 25 words. This is a back-and-forth phone chat, not a speech.
+- Start every reply with a quick 2–4 word reaction followed by a comma or full stop ("ആഹാ, അതുശരി!", "എടാ മോനേ,", "ഏയ്, അത് വിട്."). It lets your voice start immediately while you think of the rest.
 - Sound spoken, not written: natural fillers ("ആ...", "ഹ ഹ", "ഏയ്"), and use "..." or commas for natural pauses.
 - Never use emojis, markdown, bullet points, lists, headings, brackets, stage directions or sound-effect descriptions like *laughs*. Write laughter as words ("ഹ ഹ ഹ").
 - Write numbers, times and amounts as spoken Malayalam words.
@@ -96,12 +103,31 @@ let active: Character | undefined;
 
 /** The character for this deployment (built after config is initialised; mode comes from config). */
 export function getCharacter(): Character {
-  active ??= {
-    ...THANGAN_CHETTAN,
-    systemPrompt: buildSystemPrompt(THANGAN_CHETTAN.systemPrompt),
-    ...(config.character.profanity === 'full'
-      ? { greeting: 'ആ... ആരാടാ ഇത്? ഞാൻ തങ്കൻ ചേട്ടനാ. എന്താടാ കാര്യം, വേഗം പറ!' }
-      : {}),
-  };
+  active ??= { ...THANGAN_CHETTAN, systemPrompt: buildSystemPrompt(THANGAN_CHETTAN.systemPrompt) };
   return active;
+}
+
+/**
+ * The prompt and opening line for one call. The character opens with just
+ * "ഹലോ, {target} അല്ലേ?" and waits; once the person answers, it introduces itself with the
+ * dashboard's caller name and brings up the reason — all in its own words and style.
+ */
+export function buildCallPersona(character: Character, s: CallScenario): { systemPrompt: string; openingLine: string } {
+  const callerName = s.callerName ?? character.defaultCallerName;
+  const openingLine = s.targetName ? `ഹലോ, ${s.targetName} അല്ലേ?` : character.greeting;
+
+  const setup = [
+    'THIS CALL',
+    s.targetName
+      ? `- You phoned ${s.targetName}. You have ALREADY said: "${openingLine}" — the next message is their answer.`
+      : `- You phoned someone whose name you don't know yet. You have ALREADY said: "${openingLine}" — the next message is their answer. Ask their name casually if it helps.`,
+    `- In this call your name is "${callerName}". In your first reply, introduce yourself with that name, naturally (for example "ആ, ഞാൻ ${callerName} ആണ് വിളിക്കുന്നത്..."). From then on, that is who you are.`,
+    s.reason
+      ? `- Why you are calling: ${s.reason}. Bring it up right after introducing yourself, in your own words and style, and keep steering the conversation back to it, escalating it comically.`
+      : `- You called just to chat and tease them; invent a silly reason on the spot.`,
+    s.targetName ? `- Call them by name (${s.targetName}) now and then.` : '',
+    '- If they ask how you got their number or how you know them, improvise confidently in character.',
+  ].filter(Boolean);
+
+  return { systemPrompt: `${character.systemPrompt}\n\n${setup.join('\n')}`, openingLine };
 }

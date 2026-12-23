@@ -18,10 +18,19 @@ test('SentenceSplitter emits complete Malayalam sentences from token chunks', ()
 
 test('SentenceSplitter strips markdown, emojis and stage directions', () => {
   const s = new SentenceSplitter();
-  // Short line (< 12 chars) is held back and only released on flush.
-  assert.deepEqual(s.push('**ആഹാ** 😂 [laughs] കിടു! '), []);
-  assert.equal(s.flush(), 'ആഹാ കിടു!');
-  assert.deepEqual(s.push('**ആഹാ** 😂 കിടു! അടിപൊളി ആയിട്ടുണ്ട്! '), ['ആഹാ കിടു! അടിപൊളി ആയിട്ടുണ്ട്!']);
+  assert.deepEqual(s.push('**ആഹാ** 😂 [laughs] കിടു! '), ['ആഹാ കിടു!']);
+  // After the first piece, short sentences (< 12 chars) are held back until more text arrives.
+  assert.deepEqual(s.push('ഹ ഹ! '), []);
+  assert.deepEqual(s.push('അടിപൊളി ആയിട്ടുണ്ട്! '), ['ഹ ഹ! അടിപൊളി ആയിട്ടുണ്ട്!']);
+});
+
+test('SentenceSplitter lets a short opening reaction through at a comma', () => {
+  const s = new SentenceSplitter();
+  assert.deepEqual(s.push('എടാ മോനേ, നീ എന്താ'), ['എടാ മോനേ,']);
+  assert.deepEqual(s.push(' ഈ പറയുന്നേ, ഹേ? '), ['നീ എന്താ ഈ പറയുന്നേ, ഹേ?']);
+  // A 2-3 letter reaction alone is too short to send on its own.
+  const t = new SentenceSplitter();
+  assert.deepEqual(t.push('ആ, '), []);
 });
 
 test('SentenceSplitter cuts very long clauses at a comma', () => {
@@ -69,4 +78,26 @@ test('AsyncQueue delivers in order, ends, and propagates errors', async () => {
   const q2 = new AsyncQueue<number>();
   setTimeout(() => q2.fail(new Error('boom')), 5);
   await assert.rejects(async () => { for await (const _ of q2) { /* */ } }, /boom/);
+});
+
+test('Scenario survives the answer_url query round trip (Malayalam + English) and is sanitised', async () => {
+  const { encodeScenario, decodeScenario, sanitizeScenario } = await import('../src/util/scenario.js');
+  const s = sanitizeScenario({ targetName: ' Gautham ', callerName: 'തങ്കൻ ചേട്ടൻ', reason: 'നീ എന്താടാ group call\n എടുക്കാഞ്ഞേ', extra: 'ignored' });
+  assert.deepEqual(s, { targetName: 'Gautham', callerName: 'തങ്കൻ ചേട്ടൻ', reason: 'നീ എന്താടാ group call എടുക്കാഞ്ഞേ' });
+  const enc = encodeScenario(s);
+  assert.match(enc, /^[A-Za-z0-9_-]+$/); // URL-safe
+  assert.deepEqual(decodeScenario(enc), s);
+  assert.deepEqual(decodeScenario('%%%not-base64'), {});
+  assert.equal(sanitizeScenario({ reason: 'x'.repeat(500) }).reason?.length, 240);
+});
+
+test('Call persona opens with "Hello, <target> alle?" and carries name + reason into the prompt', async () => {
+  const { getCharacter, buildCallPersona } = await import('../src/character.js');
+  const p = buildCallPersona(getCharacter(), { targetName: 'Gautham', callerName: 'Thangan Chettan', reason: 'group call എടുക്കാഞ്ഞത്' });
+  assert.equal(p.openingLine, 'ഹലോ, Gautham അല്ലേ?');
+  assert.match(p.systemPrompt, /your name is "Thangan Chettan"/);
+  assert.match(p.systemPrompt, /group call എടുക്കാഞ്ഞത്/);
+  const anon = buildCallPersona(getCharacter(), {});
+  assert.equal(anon.openingLine, 'ഹലോ?');
+  assert.match(anon.systemPrompt, /your name is "തങ്കൻ ചേട്ടൻ"/);
 });

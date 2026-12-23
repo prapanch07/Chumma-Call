@@ -284,14 +284,3 @@ export async function* streamReplySentences(
     }
   }
 }
-
-/** Non-streaming one-shot used by the self-check script. */
-export async function quickGenerate(prompt: string): Promise<string> {
-  const level = thinkingLevel();
-  const res = await ai().models.generateContent({
-    model: config.gemini.model,
-    contents: prompt,
-    config: { maxOutputTokens: 100, ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}) },
-  });
-  return res.text ?? '';
-}

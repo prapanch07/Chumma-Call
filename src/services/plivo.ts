@@ -11,6 +11,7 @@
  */
 import crypto from 'node:crypto';
 import { config } from '../config.js';
+import { basicAuth } from '../util/auth.js';
 
 export class PlivoApiError extends Error {
   constructor(
@@ -18,15 +19,10 @@ export class PlivoApiError extends Error {
     readonly httpStatus: number,
     /** Machine-readable reason we derived from the response, for the /call error body. */
     readonly reason: 'auth_failed' | 'insufficient_credit' | 'forbidden' | 'invalid_request' | 'rate_limited' | 'unavailable' | 'unknown',
-    readonly plivoBody?: unknown,
   ) {
     super(message);
     this.name = 'PlivoApiError';
   }
-}
-
-function basicAuth(): string {
-  return 'Basic ' + Buffer.from(`${config.plivo.authId}:${config.plivo.authToken}`).toString('base64');
 }
 
 function accountUrl(path: string): string {
@@ -50,7 +46,7 @@ async function plivoFetch<T>(method: string, path: string, body?: unknown, timeo
     res = await fetch(accountUrl(path), {
       method,
       headers: {
-        Authorization: basicAuth(),
+        Authorization: basicAuth(config.plivo.authId, config.plivo.authToken),
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
@@ -70,12 +66,12 @@ async function plivoFetch<T>(method: string, path: string, body?: unknown, timeo
   if (!res.ok) {
     const errField = parsed && typeof parsed === 'object' && 'error' in parsed ? (parsed as { error: unknown }).error : undefined;
     const msg: string = (errField !== undefined ? (typeof errField === 'string' ? errField : JSON.stringify(errField)) : '') || text || res.statusText;
-    throw new PlivoApiError(`Plivo ${method} ${path} failed (${res.status}): ${msg}`, res.status, classify(res.status, msg), parsed);
+    throw new PlivoApiError(`Plivo ${method} ${path} failed (${res.status}): ${msg}`, res.status, classify(res.status, msg));
   }
   return parsed as T;
 }
 
-export interface MakeCallResult {
+interface MakeCallResult {
   message: string;
   request_uuid: string;
   api_id: string;

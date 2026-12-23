@@ -14,7 +14,9 @@
     "lib": [
       "ES2023"
     ],
-    "noEmit": true
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
   "include": [
     "src",

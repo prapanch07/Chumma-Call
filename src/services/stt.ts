@@ -23,6 +23,7 @@ import { config } from '../config.js';
 import type { Logger } from '../logger.js';
 import { UpgradeRefusedError, type DuplexSocket, type SocketOpener } from '../platform/socket.js';
 import type { Timer } from '../util/signals.js';
+import { basicAuth } from '../util/auth.js';
 
 export interface SttTranscript {
   text: string;
@@ -31,7 +32,7 @@ export interface SttTranscript {
   confidence?: number;
 }
 
-export interface SttEvents {
+interface SttEvents {
   transcript: [SttTranscript];
   speechStarted: [];
   speechStopped: [];
@@ -91,7 +92,7 @@ export class SttStream extends EventEmitter<SttEvents> {
   private async doConnect(): Promise<void> {
     const gen = ++this.generation;
     const started = performance.now();
-    const auth = 'Basic ' + btoa(`${config.stt.authId}:${config.stt.authToken}`);
+    const auth = basicAuth(config.stt.authId, config.stt.authToken);
 
     let ws: DuplexSocket;
     try {
@@ -206,11 +207,6 @@ export class SttStream extends EventEmitter<SttEvents> {
     this.ws?.send(frame);
     this.lastSendAt = Date.now();
     this.framesSent++;
-  }
-
-  /** Ask the STT to close the current phrase now. */
-  finalize(): void {
-    if (this.ws?.isOpen) this.ws.send(JSON.stringify({ type: 'Finalize' }));
   }
 
   /**

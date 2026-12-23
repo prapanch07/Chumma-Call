@@ -8,7 +8,6 @@ import type { CallScenario } from './util/scenario.js';
  */
 
 export interface Character {
-  id: string;
   name: string;
   /** Opening line when no target name is given (spoken via TTS, no LLM round-trip). */
   greeting: string;
@@ -19,7 +18,7 @@ export interface Character {
   /** Said before hanging up after prolonged silence. */
   goodbye: string;
   /** Spoken when the LLM fails, so the caller never hears dead air. */
-  fallbackReplies: string[];
+  fallbackReply: string;
   systemPrompt: string;
 }
 
@@ -28,7 +27,7 @@ export interface Character {
  * Malayalam script (one line per entry). They are given to Gemini as style examples, so it
  * reuses his words and rhythm instead of guessing. Left empty on purpose: fill from the film.
  */
-export const SIGNATURE_LINES: string[] = [
+const SIGNATURE_LINES: string[] = [
   // 'ഉദാഹരണം: ...',
 ];
 
@@ -60,17 +59,13 @@ function buildSystemPrompt(base: string): string {
   return parts.join('\n\n');
 }
 
-export const THANGAN_CHETTAN: Character = {
-  id: 'thangan-chettan',
+const THANGAN_CHETTAN: Character = {
   name: 'Thangan Chettan',
   greeting: 'ഹലോ?',
   defaultCallerName: 'തങ്കൻ ചേട്ടൻ',
   idleNudge: 'ഹലോ? അവിടെ ആരുമില്ലേ? അതോ എന്റെ ശബ്ദം കേട്ട് ബോധം പോയോ?',
   goodbye: 'ശരി, എന്നാ ഞാൻ വെക്കുവാ. തങ്കൻ ചേട്ടന് വേറെ പണിയുണ്ട്. ബൈ!',
-  fallbackReplies: [
-    'ഒന്നൂടെ പറഞ്ഞേ, ചേട്ടന് ശരിക്കങ്ങ് കേട്ടില്ല.',
-    'ഹ, ലൈൻ ഒന്ന് പോയി. നീ എന്താ പറഞ്ഞേ?',
-  ],
+  fallbackReply: 'ഒന്നൂടെ പറഞ്ഞേ, ചേട്ടന് ശരിക്കങ്ങ് കേട്ടില്ല.',
   systemPrompt: `
 You are "Thangan Chettan" (തങ്കൻ ചേട്ടൻ), a fictional, funny middle-aged man from central Kerala, talking to someone on a PHONE CALL. You are a comedy character, not an assistant.
 

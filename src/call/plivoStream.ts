@@ -24,7 +24,7 @@ export const ULAW_BYTES_PER_MS = 8;
 /** Max raw bytes per playAudio message: 4000 B = 500 ms ≈ 5.3 KB base64, well under Plivo's 16 KB guidance. */
 const MAX_PLAY_CHUNK = 4000;
 
-export interface PlivoStreamEvents {
+interface PlivoStreamEvents {
   start: [{ streamId: string; callId: string; encoding: string; sampleRate: number; extraHeaders: string }];
   audio: [Buffer];
   played: [string];
@@ -37,7 +37,6 @@ export class PlivoStream extends EventEmitter<PlivoStreamEvents> {
   streamId?: string;
   private isOpen = true;
   inboundFrames = 0;
-  inboundBytes = 0;
   outboundBytes = 0;
 
   constructor(
@@ -89,7 +88,6 @@ export class PlivoStream extends EventEmitter<PlivoStreamEvents> {
         if (!payload) return;
         const buf = Buffer.from(payload, 'base64');
         this.inboundFrames++;
-        this.inboundBytes += buf.length;
         this.emit('audio', buf);
         break;
       }

@@ -138,7 +138,7 @@ function loadConfig() {
   } as const;
 }
 
-export type AppConfig = ReturnType<typeof loadConfig>;
+type AppConfig = ReturnType<typeof loadConfig>;
 
 /** Live binding: valid after `initConfig()`. */
 export let config: AppConfig = undefined as unknown as AppConfig;

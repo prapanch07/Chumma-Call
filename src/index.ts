@@ -100,6 +100,19 @@ function callStub(env: Env, callUuid: string): DurableObjectStub {
   return env.CALL_SESSION.get(env.CALL_SESSION.idFromName(callUuid));
 }
 
+/** Tell a call's Durable Object to end the session (optionally hanging up via Plivo). */
+async function endCallSession(env: Env, callUuid: string, reason: string, hangup: boolean): Promise<void> {
+  await callStub(env, callUuid).fetch('https://do/end', { method: 'POST', body: JSON.stringify({ reason, hangup }) });
+}
+
+/** Plivo signs the public URL it called (including any query) plus the POST params. */
+function webhookSignatureOk(request: Request, url: URL, base: string, params: Params): boolean {
+  if (!config.plivo.verifySignatures) return true;
+  if (verifyWebhookSignature(`${base}${url.pathname}${url.search}`, params, headersObject(request))) return true;
+  logger.warn({ stage: 'webhook', path: url.pathname }, 'Invalid Plivo signature, rejected');
+  return false;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -223,10 +236,7 @@ async function startCall(request: Request, base: string): Promise<Response> {
 
 async function answer(request: Request, url: URL, base: string, env: Env): Promise<Response> {
   const p = await readParams(request);
-  if (config.plivo.verifySignatures && !verifyWebhookSignature(`${base}${url.pathname}${url.search}`, p, headersObject(request))) {
-    logger.warn({ stage: 'webhook', path: url.pathname }, 'Invalid Plivo signature, rejected');
-    return json(403, { error: 'invalid signature' });
-  }
+  if (!webhookSignatureOk(request, url, base, p)) return json(403, { error: 'invalid signature' });
   const callUuid = str(p.CallUUID);
   if (!callUuid) {
     logger.warn({ stage: 'webhook' }, 'Answer webhook without CallUUID');
@@ -247,10 +257,7 @@ async function answer(request: Request, url: URL, base: string, env: Env): Promi
 
 async function status(request: Request, url: URL, base: string, env: Env): Promise<Response> {
   const p = await readParams(request);
-  if (config.plivo.verifySignatures && !verifyWebhookSignature(`${base}${url.pathname}${url.search}`, p, headersObject(request))) {
-    logger.warn({ stage: 'webhook', path: url.pathname }, 'Invalid Plivo signature, rejected');
-    return json(403, { error: 'invalid signature' });
-  }
+  if (!webhookSignatureOk(request, url, base, p)) return json(403, { error: 'invalid signature' });
   const callUuid = str(p.CallUUID);
   const event = str(p.Event);
   const streamId = str(p.StreamID);
@@ -263,7 +270,7 @@ async function status(request: Request, url: URL, base: string, env: Env): Promi
       { stage: 'plivo_ws', event: `stream_${event}`, callUuid, streamId, statusReason: str(p.StatusReason) },
       `Stream ${event}`,
     );
-    if (failed && callUuid) await callStub(env, callUuid).fetch('https://do/end', { method: 'POST', body: JSON.stringify({ reason: 'stream_failed', hangup: true }) });
+    if (failed && callUuid) await endCallSession(env, callUuid, 'stream_failed', true);
     return new Response('OK');
   }
 
@@ -277,7 +284,7 @@ async function status(request: Request, url: URL, base: string, env: Env): Promi
     );
     // Only answered calls have a session; for the rest the object simply has nothing to end.
     if (callUuid && str(p.AnswerTime)) {
-      await callStub(env, callUuid).fetch('https://do/end', { method: 'POST', body: JSON.stringify({ reason: `hangup:${cause ?? callStatus}`, hangup: false }) });
+      await endCallSession(env, callUuid, `hangup:${cause ?? callStatus}`, false);
     }
   } else {
     logger.info({ stage: 'call', event: 'status', callUuid, requestUuid: str(p.RequestUUID), callEvent: event, callStatus }, `Call status: ${callStatus ?? event}`);

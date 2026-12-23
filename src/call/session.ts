@@ -100,7 +100,6 @@ export class CallSession {
     readonly callUuid: string,
     readonly character: Character,
     readonly log: Logger,
-    readonly meta: { from?: string; to?: string; requestUuid?: string },
     /** How to open outbound WebSockets (Workers fetch-upgrade in production). */
     private readonly openSocket: SocketOpener,
     /** Dashboard details for this call: target name, the character's name, reason for calling. */
@@ -363,7 +362,7 @@ export class CallSession {
       );
       // Speak an in-character "say that again" so the caller isn't left in silence (if TTS works).
       if (ge && turn.bytesSent === 0 && !te) {
-        const fb = this.character.fallbackReplies[0] ?? '';
+        const fb = this.character.fallbackReply;
         try {
           await this.speakSentence(turn, fb, undefined, turnEndAt, speechStoppedAt);
         } catch (e2) {

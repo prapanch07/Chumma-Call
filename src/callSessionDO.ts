@@ -47,7 +47,7 @@ export class CallSessionDO extends DurableObject<Env> {
 
       let session = this.session;
       if (needSession || !session) {
-        session = this.session = new CallSession(callUuid, getCharacter(), log, {}, openWorkerSocket, scenario);
+        session = this.session = new CallSession(callUuid, getCharacter(), log, openWorkerSocket, scenario);
         log.info(
           { stage: 'call', event: 'session_created', hasTargetName: !!scenario.targetName, hasCallerName: !!scenario.callerName, hasReason: !!scenario.reason },
           'Call session created',

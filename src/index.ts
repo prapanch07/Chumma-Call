@@ -74,10 +74,12 @@ function tokenMatches(given: string, expected: string): boolean {
  * development) may call the API from a browser. The preflight is cached for a day, so the extra
  * round trip happens at most once per day per browser.
  */
-function allowedOrigin(origin: string | null): string | null {
+function allowedOrigin(origin: string | null, selfOrigin: string): string | null {
   if (!origin) return null;
   try {
     const o = new URL(origin);
+    // Browsers send Origin on same-origin POSTs too: the dashboard served by this Worker itself.
+    if (o.origin === selfOrigin) return origin;
     const dash = new URL(config.dashboardUrl);
     if (o.origin === dash.origin) return origin;
     if (o.protocol === 'https:' && o.hostname.endsWith(`.${dash.hostname}`)) return origin; // Pages previews
@@ -128,7 +130,7 @@ export default {
     const base = config.publicBaseUrl || url.origin;
     const path = url.pathname;
 
-    const corsOrigin = allowedOrigin(request.headers.get('origin'));
+    const corsOrigin = allowedOrigin(request.headers.get('origin'), url.origin);
 
     try {
       if ((path === '/api/call' || path === '/health') && request.method === 'OPTIONS') {
@@ -158,7 +160,7 @@ export default {
 
       if (path === '/api/call' && request.method === 'POST') {
         // A browser on another site can't use the API; non-browser clients (curl) send no Origin.
-        if (request.headers.get('origin') && !corsOrigin) return json(403, { error: 'forbidden_origin' });
+        if (request.headers.get('origin') && !corsOrigin) return json(403, { error: 'forbidden_origin', message: 'This page is not allowed to place calls.' });
         return withCors(await startCall(request, base), corsOrigin);
       }
 

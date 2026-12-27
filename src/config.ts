@@ -67,6 +67,8 @@ function loadConfig() {
       apiBase: optional('PLIVO_API_BASE', 'https://api.plivo.com'),
       verifySignatures: bool('PLIVO_VERIFY_SIGNATURES', true),
       noiseCancellation: bool('PLIVO_NOISE_CANCELLATION', true),
+      /** Record every answered call (both sides, mp3); listed on the dashboard's Recordings page. */
+      recordCalls: bool('RECORD_CALLS', true),
       /** Hard cap on call length in seconds (Plivo `time_limit`). */
       callTimeLimitSec: num('CALL_TIME_LIMIT_SEC', 600),
       ringTimeoutSec: num('CALL_RING_TIMEOUT_SEC', 45),

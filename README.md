@@ -65,9 +65,12 @@ npm run secrets        # uploads the keys from .env as encrypted Worker secrets
 
 To deploy only one part, run `npm run deploy:worker` or `npm run deploy:dashboard`.
 
-**If the Worker URL changes** (for example, a different Cloudflare account), update `WORKER_URL` in `public/index.html` and `DASHBOARD_URL` in `wrangler.jsonc`, then deploy both. The Worker only accepts browser requests from `DASHBOARD_URL` (plus its preview deployments and localhost).
+**If the Worker URL changes** (for example, a different Cloudflare account), update `WORKER_URL` in `public/common.js` and `DASHBOARD_URL` in `wrangler.jsonc`, then deploy both. The Worker only accepts browser requests from `DASHBOARD_URL` (plus its preview deployments and localhost).
 2. **Enter the phone number** (10 digits; `+91` is added for you), plus the access password if you set `DASHBOARD_TOKEN`.
 3. **Press Call now.**
+4. **Recordings:** the **Recordings →** link on the dashboard lists the recorded calls from the last 30 days, newest first. Each one shows who was called, the caller name and the reason, with a Play button and a download link. Only calls placed by Chumma Call appear; other recordings on the same Plivo account are skipped.
+
+Every answered call is recorded in full by Plivo (mp3, both sides mixed). Turn this off with `RECORD_CALLS=false`. Plivo keeps recordings free for 90 days. **Without `DASHBOARD_TOKEN`, anyone who has the Worker URL can listen to the recordings,** so keep the link private or set a password. Recording people without telling them may also be illegal where they live.
 
 Plivo needs no console setup, because every call carries its own webhook URLs, built from the Worker's address. Re-run `npm run secrets` after changing any key in `.env`.
 
@@ -98,6 +101,8 @@ npx wrangler dev --var PUBLIC_BASE_URL:https://xxxx.ngrok-free.app   # terminal 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/` | Dashboard (static asset) |
+| GET | `/api/recordings?offset=0` | Recorded calls made by this app, newest first (`DASHBOARD_TOKEN` if set) |
+| GET | `/api/recordings/:id/audio` | That recording's mp3, proxied from Plivo (`DASHBOARD_TOKEN` if set) |
 | POST | `/api/call` | `{"phoneNumber":"+91…","targetName":"…","callerName":"…","reason":"…"}`, plus `Authorization: Bearer <DASHBOARD_TOKEN>` if a token is set |
 | POST | `/webhooks/plivo/answer` | Returns the `<Stream>` XML (Plivo-signed) |
 | POST | `/webhooks/plivo/status` | Ring/hangup and stream status (Plivo-signed) |
@@ -130,9 +135,10 @@ The only processing is base64 encoding and decoding; nothing is resampled or tra
 |---|---|---|---|
 | `GEMINI_MODEL` | `wrangler.jsonc` vars | `gemini-3.1-flash-lite` | Fastest model measured on 2026-12-22 |
 | `CHARACTER_PROFANITY` | vars | `full` | `full` is the unfiltered Churuli character; `clean` turns off swearing |
-| `DASHBOARD_TOKEN` | secret (optional) | — | Dashboard password; when unset, anyone with the URL can call |
+| `DASHBOARD_TOKEN` | secret (optional) | — | Dashboard password; when unset, anyone with the URL can call and hear recordings |
+| `RECORD_CALLS` | secret (optional) | `true` | Record each answered call (listed on the Recordings page) |
 | `ELEVENLABS_MODEL_ID` | secret (optional) | `eleven_v4_turbo` | Malayalam-capable TTS model |
-| `TURN_END_GRACE_MS` | secret (optional) | `500` | Raise to about 800 if he cuts you off mid-sentence |
+| `TURN_END_GRACE_MS` | secret (optional) | `350` | Raise to about 800 if he cuts you off mid-sentence |
 | `BARGE_IN_MIN_CHARS` | secret (optional) | `3` | Raise if he keeps stopping himself (speakerphone echo) |
 | `LOG_CONVERSATION` | secret (optional) | `false` | `true` logs transcripts and replies |
 
@@ -174,9 +180,11 @@ npm run typecheck
 
 ```
 public/index.html        dashboard (phone number + Call now), deployed to Cloudflare Pages
+public/recordings.html   recorded calls with playback
+public/common.js, style.css  shared by both pages (WORKER_URL lives in common.js)
 wrangler.jsonc           Worker, Durable Object, vars (incl. DASHBOARD_URL for CORS)
 src/
-  index.ts               Worker routes: /api/call, Plivo webhooks, /ws → Durable Object, /health
+  index.ts               Worker routes: /api/call, /api/recordings, Plivo webhooks, /ws → Durable Object, /health
   callSessionDO.ts       Durable Object: one per call
   config.ts              env → validated config (lazy, per isolate)
   character.ts           characters (currently Thangan Chettan): system prompt, film/clean modes, SIGNATURE_LINES

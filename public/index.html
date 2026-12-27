@@ -5,57 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Chumma Call</title>
   <meta name="robots" content="noindex, nofollow" />
-  <style>
-    :root {
-      --bg: #f6f5f2; --card: #ffffff; --text: #1d1c1a; --muted: #6b6862; --border: #e2dfd8;
-      --accent: #c2410c; --accent-hover: #9a3412; --ok: #15803d; --err: #b91c1c; --field: #fbfaf8;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #141311; --card: #1d1c19; --text: #f1efe9; --muted: #a29e94; --border: #34322d;
-        --accent: #f97316; --accent-hover: #fb923c; --ok: #4ade80; --err: #f87171; --field: #171614;
-      }
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 16px;
-      background: var(--bg); color: var(--text);
-      font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    }
-    main { width: 100%; max-width: 440px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px 24px; }
-    @media (max-width: 420px) { .card { padding: 22px 16px; } }
-    h1 { margin: 0 0 22px; font-size: 1.5rem; letter-spacing: -0.01em; }
-    label { display: block; font-weight: 600; font-size: 0.9rem; margin: 0 0 6px; }
-    .field { margin-bottom: 16px; }
-    .row {
-      display: flex; align-items: stretch; width: 100%;
-      border: 1px solid var(--border); border-radius: 10px; background: var(--field); overflow: hidden;
-    }
-    .row:focus-within { border-color: var(--accent); }
-    .prefix { padding: 12px 0 12px 12px; color: var(--muted); flex: none; }
-    /* width:100% + min-width:0 stop inputs from keeping their default ~20ch width and overflowing. */
-    input, textarea {
-      flex: 1 1 auto; width: 100%; min-width: 0; border: 0; background: transparent; color: var(--text);
-      font: inherit; padding: 12px; outline: none;
-    }
-    textarea { resize: vertical; min-height: 84px; }
-    .toggle { flex: none; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 0.85rem; padding: 0 12px; cursor: pointer; }
-    button.call {
-      width: 100%; margin-top: 4px; border: 0; border-radius: 10px; padding: 14px; cursor: pointer;
-      background: var(--accent); color: #fff; font: 600 1.05rem/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    }
-    button.call:hover { background: var(--accent-hover); }
-    button.call:disabled { opacity: 0.6; cursor: progress; }
-    #status { margin-top: 14px; min-height: 1.5em; font-size: 0.95rem; overflow-wrap: anywhere; }
-    #status:empty { margin-top: 0; min-height: 0; }
-    #status.ok { color: var(--ok); } #status.err { color: var(--err); }
-  </style>
+  <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <main>
     <div class="card">
-      <h1>Chumma Call</h1>
+      <div class="head">
+        <h1>Chumma Call</h1>
+        <a class="link" href="/recordings">Recordings →</a>
+      </div>
 
       <form id="form" novalidate>
         <div class="field">
@@ -95,26 +53,12 @@
     </div>
   </main>
 
+  <script src="/common.js"></script>
   <script>
-    // The call server (Cloudflare Worker). On the Pages copy of this page the API is cross-origin;
-    // on the Worker's own address (and `wrangler dev`) it is same-origin.
-    const WORKER_URL = 'https://chummacall.prapanchappuse789.workers.dev';
-    const API = /\.pages\.dev$/.test(location.hostname) ? WORKER_URL : '';
-
-    const $ = (id) => document.getElementById(id);
-    const store = {
-      get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
-      set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
-    };
     $('phone').value = store.get('tc.phone');
     $('callerName').value = store.get('tc.callerName');
     $('token').value = store.get('tc.token');
-
-    $('toggle').addEventListener('click', () => {
-      const t = $('token'); const show = t.type === 'password';
-      t.type = show ? 'text' : 'password';
-      $('toggle').textContent = show ? 'Hide' : 'Show';
-    });
+    wireToggle('token', 'toggle');
 
     /** "97782 59149" → "+919778259149"; "+1 415…" kept as-is. */
     function normalise(raw) {
@@ -150,7 +94,7 @@
       try {
         const res = await fetch(API + '/api/call', {
           method: 'POST',
-          headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders(token)),
           body: JSON.stringify({
             phoneNumber,
             targetName: $('targetName').value.trim(),

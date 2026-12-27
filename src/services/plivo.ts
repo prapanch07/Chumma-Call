@@ -113,6 +113,47 @@ export async function getAccount(): Promise<{ cash_credits?: string; account_typ
   return plivoFetch('GET', '/');
 }
 
+// ---------------------------------------------------------------------------------------------
+// Recordings (https://www.plivo.com/docs/voice/api/recordings)
+// ---------------------------------------------------------------------------------------------
+
+export interface PlivoRecording {
+  recording_id: string;
+  call_uuid: string;
+  recording_url: string;
+  recording_format?: string;
+  recording_duration_ms?: string | number;
+  add_time: string;
+  from_number?: string;
+  to_number?: string;
+}
+
+/**
+ * Newest recordings first, one page (Plivo caps `limit` at 20). Without a time filter Plivo only
+ * searches 7 days, and a time filter may span at most 30 days, so ask for the last 30 days.
+ */
+export async function listRecordings(limit: number, offset: number): Promise<{ meta: { next: string | null }; objects: PlivoRecording[] }> {
+  const since = new Date(Date.now() - 30 * 86_400_000 + 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  const q = new URLSearchParams({ limit: String(limit), offset: String(offset), add_time__gt: since });
+  return plivoFetch('GET', `/Recording/?${q}`);
+}
+
+/**
+ * The audio of one recording. Fetched server-side with the account credentials, so it works
+ * whether or not "HTTP Auth on recordings" is enabled in the Plivo console, and the raw Plivo
+ * media URL is never handed to the browser. Range is forwarded so players can seek.
+ */
+export async function fetchRecordingAudio(recordingId: string, range: string | null): Promise<Response> {
+  const rec = await plivoFetch<PlivoRecording>('GET', `/Recording/${encodeURIComponent(recordingId)}/`);
+  const media = new URL(rec.recording_url);
+  if (media.protocol !== 'https:' || !/(^|\.)plivo\.com$/.test(media.hostname)) {
+    throw new PlivoApiError('Unexpected recording URL host', 502, 'unknown');
+  }
+  return fetch(media, {
+    headers: { Authorization: basicAuth(config.plivo.authId, config.plivo.authToken), ...(range ? { Range: range } : {}) },
+  });
+}
+
 function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
@@ -142,6 +183,10 @@ export function buildStreamXml(callUuid: string, baseUrl: string): string {
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<Response>\n` +
+    // Background recording of the whole call; Plivo moves straight on to the <Stream>.
+    (config.plivo.recordCalls
+      ? `  <Record recordSession="true" redirect="false" fileFormat="mp3" recordChannelType="mono" maxLength="${config.plivo.callTimeLimitSec}"/>\n`
+      : '') +
     `  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000"` +
     ` streamTimeout="${config.plivo.callTimeLimitSec}"` +
     (config.plivo.noiseCancellation ? ` noiseCancellation="true" noiseCancellationLevel="85"` : '') +

@@ -58,10 +58,19 @@ export class CallSessionDO extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Dashboard scenario for this call, forwarded by the answer webhook (before the stream opens).
-    if (url.pathname === '/scenario' && request.method === 'POST') {
-      await this.ctx.storage.put('scenario', sanitizeScenario((await request.json()) as Record<string, unknown>));
+    // Forwarded by the answer webhook (before the stream opens): the dashboard scenario, plus who
+    // was called. Its presence also marks the call as one this app made (for the Recordings page).
+    if (url.pathname === '/answered' && request.method === 'POST') {
+      const body = (await request.json()) as { scenario?: Record<string, unknown>; to?: string };
+      await this.ctx.storage.put({ scenario: sanitizeScenario(body.scenario ?? {}), to: String(body.to ?? '').slice(0, 20) });
       return new Response('ok');
+    }
+
+    // Read back by the dashboard's Recordings page; 404 for calls this app did not make.
+    if (url.pathname === '/answered' && request.method === 'GET') {
+      const stored = await this.ctx.storage.get<CallScenario | string>(['scenario', 'to']);
+      if (!stored.has('to')) return new Response('unknown call', { status: 404 });
+      return Response.json({ ...(stored.get('scenario') as CallScenario), to: stored.get('to') });
     }
 
     // Hangup / stream-failure notification forwarded from the status webhook.

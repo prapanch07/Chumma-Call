@@ -46,6 +46,8 @@ test('Stream XML is bidirectional μ-law 8k with the wss URL in the body', () =>
   assert.match(xml, /<Stream bidirectional="true" keepCallAlive="true" contentType="audio\/x-mulaw;rate=8000"/);
   assert.match(xml, />wss:\/\/example\.trycloudflare\.com\/ws\/call\/1234-abcd<\/Stream>/);
   assert.match(xml, /extraHeaders="sessionKey=1234abcd"/);
+  // Background recording comes first so the whole call is captured, then the stream.
+  assert.match(xml, /<Record recordSession="true" redirect="false" fileFormat="mp3"[^>]*\/>\s*<Stream /);
 });
 
 test('Stream upgrade signature matches the documented canonical form', () => {

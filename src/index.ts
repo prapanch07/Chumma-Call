@@ -4,6 +4,8 @@
  *
  *   GET  /                         dashboard (static asset, same file as the Pages site)
  *   POST /api/call                 start an outbound call   (dashboard; DASHBOARD_TOKEN if set)
+ *   GET  /api/recordings           recorded calls, newest first (DASHBOARD_TOKEN if set)
+ *   GET  /api/recordings/:id/audio one recording's mp3, proxied from Plivo (DASHBOARD_TOKEN if set)
  *   POST /webhooks/plivo/answer    answer_url → <Stream> XML (Plivo, signed)
  *   POST /webhooks/plivo/status    ring/hangup + stream status (Plivo, signed)
  *   GET  /health                   liveness
@@ -16,6 +18,8 @@ import { logger, maskPhone, setLogLevel } from './logger.js';
 import {
   buildHangupXml,
   buildStreamXml,
+  fetchRecordingAudio,
+  listRecordings,
   makeOutboundCall,
   PlivoApiError,
   streamUrlFor,
@@ -23,7 +27,7 @@ import {
   verifyWebhookSignature,
 } from './services/plivo.js';
 import { validatePhone } from './util/phone.js';
-import { decodeScenario, encodeScenario, isEmptyScenario, sanitizeScenario } from './util/scenario.js';
+import { decodeScenario, encodeScenario, isEmptyScenario, sanitizeScenario, type CallScenario } from './util/scenario.js';
 
 export { CallSessionDO } from './callSessionDO.js';
 
@@ -133,7 +137,7 @@ export default {
     const corsOrigin = allowedOrigin(request.headers.get('origin'), url.origin);
 
     try {
-      if ((path === '/api/call' || path === '/health') && request.method === 'OPTIONS') {
+      if ((path.startsWith('/api/') || path === '/health') && request.method === 'OPTIONS') {
         if (!corsOrigin) return new Response(null, { status: 403 });
         return new Response(null, {
           status: 204,
@@ -158,10 +162,17 @@ export default {
         }), corsOrigin);
       }
 
-      if (path === '/api/call' && request.method === 'POST') {
+      if (path.startsWith('/api/')) {
         // A browser on another site can't use the API; non-browser clients (curl) send no Origin.
-        if (request.headers.get('origin') && !corsOrigin) return json(403, { error: 'forbidden_origin', message: 'This page is not allowed to place calls.' });
-        return withCors(await startCall(request, base), corsOrigin);
+        if (request.headers.get('origin') && !corsOrigin) return json(403, { error: 'forbidden_origin', message: 'This page is not allowed to use the API.' });
+        const denied = checkDashboardToken(request);
+        if (denied) return withCors(denied, corsOrigin);
+
+        if (path === '/api/call' && request.method === 'POST') return withCors(await startCall(request, base), corsOrigin);
+        if (path === '/api/recordings' && request.method === 'GET') return withCors(await recordings(url, env), corsOrigin);
+        const audio = /^\/api\/recordings\/([A-Za-z0-9-]+)\/audio$/.exec(path);
+        if (audio?.[1] && request.method === 'GET') return withCors(await recordingAudio(audio[1], request), corsOrigin);
+        return withCors(json(404, { error: 'not_found' }), corsOrigin);
       }
 
       if (path === '/webhooks/plivo/answer' && request.method === 'POST') return await answer(request, url, base, env);
@@ -187,18 +198,20 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-async function startCall(request: Request, base: string): Promise<Response> {
-  // Optional password: enforced only when DASHBOARD_TOKEN is set. Without it, anyone who has the
-  // Worker URL can place calls, so the URL itself must stay private.
-  if (config.dashboardToken) {
-    const auth = request.headers.get('authorization') ?? '';
-    const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-    if (!tokenMatches(given, config.dashboardToken)) {
-      logger.warn({ stage: 'call' }, 'Rejected /api/call with a wrong or missing access password');
-      return json(401, { error: 'unauthorized', message: 'Wrong access password.' });
-    }
-  }
+/**
+ * Optional password for every /api route: enforced only when DASHBOARD_TOKEN is set. Without it,
+ * anyone who has the Worker URL can place calls and listen to recordings.
+ */
+function checkDashboardToken(request: Request): Response | null {
+  if (!config.dashboardToken) return null;
+  const auth = request.headers.get('authorization') ?? '';
+  const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (tokenMatches(given, config.dashboardToken)) return null;
+  logger.warn({ stage: 'api', path: new URL(request.url).pathname }, 'Rejected API request with a wrong or missing access password');
+  return json(401, { error: 'unauthorized', message: 'Wrong access password.' });
+}
 
+async function startCall(request: Request, base: string): Promise<Response> {
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -244,11 +257,10 @@ async function answer(request: Request, url: URL, base: string, env: Env): Promi
     logger.warn({ stage: 'webhook' }, 'Answer webhook without CallUUID');
     return xml(buildHangupXml());
   }
-  // Hand the dashboard's scenario to this call's Durable Object before the media stream opens.
+  // Hand the dashboard's scenario (and who was called) to this call's Durable Object before the
+  // media stream opens.
   const scenario = decodeScenario(url.searchParams.get('ctx'));
-  if (!isEmptyScenario(scenario)) {
-    await callStub(env, callUuid).fetch('https://do/scenario', { method: 'POST', body: JSON.stringify(scenario) });
-  }
+  await callStub(env, callUuid).fetch('https://do/answered', { method: 'POST', body: JSON.stringify({ scenario, to: str(p.To) }) });
   // Duplicate answer webhooks get the identical XML, so retries are harmless.
   logger.info(
     { stage: 'call', event: 'answered', callUuid, requestUuid: str(p.RequestUUID), callStatus: str(p.CallStatus), to: maskPhone(str(p.To)) },
@@ -292,4 +304,54 @@ async function status(request: Request, url: URL, base: string, env: Env): Promi
     logger.info({ stage: 'call', event: 'status', callUuid, requestUuid: str(p.RequestUUID), callEvent: event, callStatus }, `Call status: ${callStatus ?? event}`);
   }
   return new Response('OK');
+}
+
+/**
+ * Recordings page: one page of Plivo recordings, keeping only calls this app made (their Durable
+ * Object knows who was called and why). A page can therefore hold fewer than PAGE items.
+ */
+async function recordings(url: URL, env: Env): Promise<Response> {
+  const PAGE = 20;
+  const offset = Math.max(0, Number.parseInt(url.searchParams.get('offset') ?? '0', 10) || 0);
+  try {
+    const page = await listRecordings(PAGE, offset);
+    const rows = await Promise.all(
+      page.objects.map(async (r) => {
+        const res = await callStub(env, r.call_uuid).fetch('https://do/answered').catch(() => null);
+        if (!res?.ok) return null;
+        const call = (await res.json()) as CallScenario & { to?: string };
+        return {
+          id: r.recording_id,
+          to: call.to || r.to_number || null,
+          startedAt: r.add_time,
+          durationSec: Math.round(Number(r.recording_duration_ms ?? 0) / 1000),
+          targetName: call.targetName ?? null,
+          callerName: call.callerName ?? null,
+          reason: call.reason ?? null,
+        };
+      }),
+    );
+    const more = !!page.meta.next || page.objects.length === PAGE;
+    return json(200, { items: rows.filter(Boolean), nextOffset: more ? offset + page.objects.length : null });
+  } catch (err) {
+    if (!(err instanceof PlivoApiError)) throw err;
+    logger.error({ stage: 'recordings', reason: err.reason, httpStatus: err.httpStatus, err: err.message }, 'Listing recordings failed');
+    return json(502, { error: err.reason, message: 'Could not load recordings from Plivo.' });
+  }
+}
+
+async function recordingAudio(recordingId: string, request: Request): Promise<Response> {
+  try {
+    const upstream = await fetchRecordingAudio(recordingId, request.headers.get('range'));
+    if (!upstream.ok) return json(upstream.status === 404 ? 404 : 502, { error: 'audio_unavailable', message: 'Recording audio is not available.' });
+    const headers = new Headers({ 'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=3600' });
+    for (const h of ['content-length', 'content-range', 'accept-ranges']) {
+      const v = upstream.headers.get(h);
+      if (v) headers.set(h, v);
+    }
+    return new Response(upstream.body, { status: upstream.status, headers });
+  } catch (err) {
+    if (!(err instanceof PlivoApiError)) throw err;
+    return json(err.httpStatus === 404 ? 404 : 502, { error: err.reason, message: 'Recording not found.' });
+  }
 }

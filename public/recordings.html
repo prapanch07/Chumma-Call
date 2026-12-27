@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Recordings · Chumma Call</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main class="wide">
+    <div class="card">
+      <div class="head">
+        <h1>Recordings</h1>
+        <a class="link" href="/">← New call</a>
+      </div>
+
+      <form class="field" id="tokenForm" hidden>
+        <label for="token">Access password</label>
+        <div class="row">
+          <input id="token" type="password" autocomplete="current-password" />
+          <button type="button" class="toggle" id="toggle" aria-label="Show password">Show</button>
+        </div>
+        <button class="call" type="submit" style="margin-top:12px">Show recordings</button>
+      </form>
+
+      <ul class="recs" id="list"></ul>
+      <div id="status" role="status" aria-live="polite"></div>
+      <button class="small more" id="more" hidden>Load more</button>
+    </div>
+  </main>
+
+  <script src="/common.js"></script>
+  <script>
+    let token = store.get('tc.token');
+    let nextOffset = 0;
+    wireToggle('token', 'toggle');
+
+    function setStatus(text, kind) {
+      $('status').textContent = text;
+      $('status').className = kind || '';
+    }
+
+    /** Plivo times look like "2026-12-24 17:22:31.950224+05:30". */
+    function formatTime(t) {
+      const d = new Date(String(t).replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1'));
+      return isNaN(d) ? t : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    }
+
+    function formatDuration(sec) {
+      const m = Math.floor(sec / 60), s = sec % 60;
+      return m ? `${m} min ${s} s` : `${s} s`;
+    }
+
+    function el(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    }
+
+    /** Audio needs the password header too, so it is fetched as a blob instead of a plain src URL. */
+    async function play(rec, btn, actions) {
+      btn.disabled = true; btn.textContent = 'Loading…';
+      try {
+        const res = await fetch(`${API}/api/recordings/${encodeURIComponent(rec.id)}/audio`, { headers: authHeaders(token) });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || `Error ${res.status}`);
+        const url = URL.createObjectURL(await res.blob());
+        const audio = el('audio'); audio.controls = true; audio.src = url;
+        const dl = el('a', 'link', 'Download'); dl.href = url;
+        dl.download = `chummacall-${(rec.targetName || rec.to || rec.id).replace(/[^\w+-]+/g, '_')}.mp3`;
+        actions.replaceChildren(audio, dl);
+        audio.play().catch(() => {});
+      } catch (err) {
+        btn.disabled = false; btn.textContent = 'Play';
+        setStatus('Could not load audio: ' + err.message, 'err');
+      }
+    }
+
+    function render(rec) {
+      const li = el('li');
+      const top = el('div', 'rec-top');
+      const who = rec.targetName ? `${rec.targetName}${rec.to ? ' · ' + rec.to : ''}` : (rec.to || 'Unknown number');
+      top.append(el('span', 'rec-who', who), el('span', 'rec-meta', `${formatTime(rec.startedAt)} · ${formatDuration(rec.durationSec)}`));
+      li.append(top);
+      const details = [rec.callerName && `Caller: ${rec.callerName}`, rec.reason && `Reason: ${rec.reason}`].filter(Boolean);
+      for (const d of details) li.append(el('p', 'rec-reason', d));
+      const actions = el('div', 'rec-actions');
+      const btn = el('button', 'small', 'Play'); btn.type = 'button';
+      btn.addEventListener('click', () => play(rec, btn, actions));
+      actions.append(btn);
+      li.append(actions);
+      return li;
+    }
+
+    async function load() {
+      $('more').hidden = true;
+      setStatus('Loading…');
+      try {
+        const res = await fetch(`${API}/api/recordings?offset=${nextOffset}`, { headers: authHeaders(token) });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          $('tokenForm').hidden = false;
+          return setStatus(token ? 'Wrong access password.' : '', token ? 'err' : '');
+        }
+        if (!res.ok) return setStatus(data.message || `Could not load recordings (${res.status}).`, 'err');
+        $('tokenForm').hidden = true;
+        for (const rec of data.items) $('list').append(render(rec));
+        nextOffset = data.nextOffset;
+        // Pages can come back empty (recordings from other Plivo calls are skipped); keep going.
+        if (!data.items.length && nextOffset != null) return load();
+        $('more').hidden = nextOffset == null;
+        setStatus($('list').children.length ? '' : 'No recordings in the last 30 days yet.');
+        if (!$('list').children.length) $('status').className = 'empty';
+      } catch (err) {
+        setStatus('Network error: ' + err.message, 'err');
+      }
+    }
+
+    $('tokenForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      token = $('token').value.trim();
+      store.set('tc.token', token);
+      load();
+    });
+    $('more').addEventListener('click', load);
+    load();
+  </script>
+</body>
+</html>

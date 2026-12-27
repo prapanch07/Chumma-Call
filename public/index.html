@@ -70,9 +70,51 @@
       return s;
     }
 
-    function setStatus(text, kind) {
-      $('status').textContent = text;
-      $('status').className = kind || '';
+    /** Final message for an ended call, from Plivo's hangup details. */
+    function endedMessage(st) {
+      if (st.answered) {
+        const who = /callee/i.test(st.hangupSource || '') ? ' They hung up.' : '';
+        return [`Call ended after ${formatDuration(st.durationSec || 0)}.${who}`, 'ok'];
+      }
+      switch (st.callStatus) {
+        case 'busy': return ['They declined the call (or the line was busy).', 'err'];
+        case 'no-answer': case 'timeout': return ['No answer.', 'err'];
+        case 'cancel': return ['Call cancelled.', 'err'];
+        default: return ['Call not connected' + (st.hangupCause ? ` (${st.hangupCause}).` : '.'), 'err'];
+      }
+    }
+
+    /**
+     * Follow a call until it ends: queued → ringing → answered (with a running timer) → ended.
+     * The Call now button stays disabled meanwhile, so one tap places one call.
+     */
+    function watchCall(requestUuid, phoneNumber, token) {
+      const started = Date.now();
+      let answeredAt = 0, ticker = 0, poller = 0;
+      const stop = () => { clearInterval(ticker); clearInterval(poller); $('call').disabled = false; };
+      const showConnected = () => setStatus(`Connected to ${phoneNumber} · ${formatDuration(Math.round((Date.now() - answeredAt) / 1000))}`, 'ok');
+
+      async function poll() {
+        if (Date.now() - started > 15 * 60 * 1000) { stop(); return setStatus('Stopped tracking this call.'); }
+        let st;
+        try {
+          const res = await fetch(`${API}/api/call/${encodeURIComponent(requestUuid)}`, { headers: authHeaders(token) });
+          if (!res.ok) return; // transient; try again on the next tick
+          st = await res.json();
+        } catch { return; }
+        if (st.state === 'queued') setStatus(`Calling ${phoneNumber}…`);
+        else if (st.state === 'ringing') setStatus(`Ringing ${phoneNumber}…`);
+        else if (st.state === 'answered' && !answeredAt) {
+          answeredAt = Date.now();
+          showConnected();
+          ticker = setInterval(showConnected, 1000);
+        } else if (st.state === 'ended') {
+          stop();
+          setStatus(...endedMessage(st));
+        }
+      }
+      poll();
+      poller = setInterval(poll, 1500);
     }
 
     // Only used to learn whether a password is required (it is hidden otherwise).
@@ -107,15 +149,14 @@
           store.set('tc.phone', $('phone').value);
           store.set('tc.callerName', $('callerName').value);
           if (token) store.set('tc.token', token);
-          setStatus('Ringing ' + phoneNumber + ' now.', 'ok');
-        } else {
-          setStatus(data.message || ('Call failed (' + res.status + ')'), 'err');
+          setStatus(`Calling ${phoneNumber}…`);
+          return watchCall(data.requestUuid, phoneNumber, token); // re-enables the button when the call ends
         }
+        setStatus(data.message || ('Call failed (' + res.status + ')'), 'err');
       } catch (err) {
         setStatus('Network error: ' + err.message, 'err');
-      } finally {
-        $('call').disabled = false;
       }
+      $('call').disabled = false;
     });
   </script>
 </body>

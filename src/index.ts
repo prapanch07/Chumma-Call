@@ -4,6 +4,7 @@
  *
  *   GET  /                         dashboard (static asset, same file as the Pages site)
  *   POST /api/call                 start an outbound call   (dashboard; DASHBOARD_TOKEN if set)
+ *   GET  /api/call/:requestUuid    live status of a call placed from the dashboard (polled)
  *   GET  /api/recordings           recorded calls, newest first (DASHBOARD_TOKEN if set)
  *   GET  /api/recordings/:id/audio one recording's mp3, proxied from Plivo (DASHBOARD_TOKEN if set)
  *   POST /webhooks/plivo/answer    answer_url → <Stream> XML (Plivo, signed)
@@ -27,6 +28,7 @@ import {
   verifyWebhookSignature,
 } from './services/plivo.js';
 import { validatePhone } from './util/phone.js';
+import type { CallStatusUpdate } from './callSessionDO.js';
 import { decodeScenario, encodeScenario, isEmptyScenario, sanitizeScenario, type CallScenario } from './util/scenario.js';
 
 export { CallSessionDO } from './callSessionDO.js';
@@ -111,6 +113,21 @@ async function endCallSession(env: Env, callUuid: string, reason: string, hangup
   await callStub(env, callUuid).fetch('https://do/end', { method: 'POST', body: JSON.stringify({ reason, hangup }) });
 }
 
+/**
+ * Live call status for the dashboard, kept in a Durable Object named after Plivo's RequestUUID
+ * (the only id the dashboard has; CallUUID only appears once the phone starts ringing).
+ */
+function statusStub(env: Env, requestUuid: string): DurableObjectStub {
+  return env.CALL_SESSION.get(env.CALL_SESSION.idFromName(`req:${requestUuid}`));
+}
+
+async function setCallStatus(env: Env, requestUuid: string | undefined, update: CallStatusUpdate): Promise<void> {
+  if (!requestUuid) return;
+  await statusStub(env, requestUuid)
+    .fetch('https://do/status', { method: 'POST', body: JSON.stringify(update) })
+    .catch((err: Error) => logger.warn({ stage: 'call', event: 'status_store_failed', err: err.message }, 'Could not store call status'));
+}
+
 /** Plivo signs the public URL it called (including any query) plus the POST params. */
 function webhookSignatureOk(request: Request, url: URL, base: string, params: Params): boolean {
   if (!config.plivo.verifySignatures) return true;
@@ -169,6 +186,11 @@ export default {
         if (denied) return withCors(denied, corsOrigin);
 
         if (path === '/api/call' && request.method === 'POST') return withCors(await startCall(request, base), corsOrigin);
+        const live = /^\/api\/call\/([A-Za-z0-9-]+)$/.exec(path);
+        if (live?.[1] && request.method === 'GET') {
+          const res = await statusStub(env, live[1]).fetch('https://do/status');
+          return withCors(json(200, await res.json()), corsOrigin);
+        }
         if (path === '/api/recordings' && request.method === 'GET') return withCors(await recordings(url, env), corsOrigin);
         const audio = /^\/api\/recordings\/([A-Za-z0-9-]+)\/audio$/.exec(path);
         if (audio?.[1] && request.method === 'GET') return withCors(await recordingAudio(audio[1], request), corsOrigin);
@@ -260,7 +282,10 @@ async function answer(request: Request, url: URL, base: string, env: Env): Promi
   // Hand the dashboard's scenario (and who was called) to this call's Durable Object before the
   // media stream opens.
   const scenario = decodeScenario(url.searchParams.get('ctx'));
-  await callStub(env, callUuid).fetch('https://do/answered', { method: 'POST', body: JSON.stringify({ scenario, to: str(p.To) }) });
+  await Promise.all([
+    callStub(env, callUuid).fetch('https://do/answered', { method: 'POST', body: JSON.stringify({ scenario, to: str(p.To) }) }),
+    setCallStatus(env, str(p.RequestUUID), { state: 'answered' }),
+  ]);
   // Duplicate answer webhooks get the identical XML, so retries are harmless.
   logger.info(
     { stage: 'call', event: 'answered', callUuid, requestUuid: str(p.RequestUUID), callStatus: str(p.CallStatus), to: maskPhone(str(p.To)) },
@@ -296,11 +321,21 @@ async function status(request: Request, url: URL, base: string, env: Env): Promi
       { stage: 'call', event: 'hangup', callUuid, callStatus, hangupCause: cause, duration: str(p.Duration), billDuration: str(p.BillDuration), totalCost: str(p.TotalCost) },
       /credit/i.test(cause ?? '') ? 'Call ended: insufficient Plivo credit' : 'Call ended',
     );
-    // Only answered calls have a session; for the rest the object simply has nothing to end.
-    if (callUuid && str(p.AnswerTime)) {
-      await endCallSession(env, callUuid, `hangup:${cause ?? callStatus}`, false);
-    }
+    const answered = !!str(p.AnswerTime);
+    await Promise.all([
+      setCallStatus(env, str(p.RequestUUID), {
+        state: 'ended',
+        callStatus: callStatus ?? 'completed',
+        answered,
+        hangupCause: cause,
+        hangupSource: str(p.HangupSource),
+        durationSec: Number(str(p.Duration) ?? 0) || 0,
+      }),
+      // Only answered calls have a session; for the rest the object simply has nothing to end.
+      callUuid && answered ? endCallSession(env, callUuid, `hangup:${cause ?? callStatus}`, false) : undefined,
+    ]);
   } else {
+    if (callStatus === 'ringing' || event === 'Ring') await setCallStatus(env, str(p.RequestUUID), { state: 'ringing' });
     logger.info({ stage: 'call', event: 'status', callUuid, requestUuid: str(p.RequestUUID), callEvent: event, callStatus }, `Call status: ${callStatus ?? event}`);
   }
   return new Response('OK');

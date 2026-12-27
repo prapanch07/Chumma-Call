@@ -67,7 +67,7 @@ To deploy only one part, run `npm run deploy:worker` or `npm run deploy:dashboar
 
 **If the Worker URL changes** (for example, a different Cloudflare account), update `WORKER_URL` in `public/common.js` and `DASHBOARD_URL` in `wrangler.jsonc`, then deploy both. The Worker only accepts browser requests from `DASHBOARD_URL` (plus its preview deployments and localhost).
 2. **Enter the phone number** (10 digits; `+91` is added for you), plus the access password if you set `DASHBOARD_TOKEN`.
-3. **Press Call now.**
+3. **Press Call now.** The status line follows the call live: ringing, connected (with a timer), then how it ended (declined, no answer, or the call length).
 4. **Recordings:** the **Recordings →** link on the dashboard lists the recorded calls from the last 30 days, newest first. Each one shows who was called, the caller name and the reason, with a Play button and a download link. Only calls placed by Chumma Call appear; other recordings on the same Plivo account are skipped.
 
 Every answered call is recorded in full by Plivo (mp3, both sides mixed). Turn this off with `RECORD_CALLS=false`. Plivo keeps recordings free for 90 days. **Without `DASHBOARD_TOKEN`, anyone who has the Worker URL can listen to the recordings,** so keep the link private or set a password. Recording people without telling them may also be illegal where they live.
@@ -101,6 +101,7 @@ npx wrangler dev --var PUBLIC_BASE_URL:https://xxxx.ngrok-free.app   # terminal 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/` | Dashboard (static asset) |
+| GET | `/api/call/:requestUuid` | Live status of a call (`queued`, `ringing`, `answered`, `ended` with how it ended); the dashboard polls it |
 | GET | `/api/recordings?offset=0` | Recorded calls made by this app, newest first (`DASHBOARD_TOKEN` if set) |
 | GET | `/api/recordings/:id/audio` | That recording's mp3, proxied from Plivo (`DASHBOARD_TOKEN` if set) |
 | POST | `/api/call` | `{"phoneNumber":"+91…","targetName":"…","callerName":"…","reason":"…"}`, plus `Authorization: Bearer <DASHBOARD_TOKEN>` if a token is set |

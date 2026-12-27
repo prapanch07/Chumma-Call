@@ -36,20 +36,10 @@
     let nextOffset = 0;
     wireToggle('token', 'toggle');
 
-    function setStatus(text, kind) {
-      $('status').textContent = text;
-      $('status').className = kind || '';
-    }
-
     /** Plivo times look like "2026-12-24 17:22:31.950224+05:30". */
     function formatTime(t) {
       const d = new Date(String(t).replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1'));
       return isNaN(d) ? t : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-    }
-
-    function formatDuration(sec) {
-      const m = Math.floor(sec / 60), s = sec % 60;
-      return m ? `${m} min ${s} s` : `${s} s`;
     }
 
     function el(tag, cls, text) {

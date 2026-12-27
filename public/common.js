@@ -16,6 +16,18 @@ function authHeaders(token) {
   return token ? { Authorization: 'Bearer ' + token } : {};
 }
 
+/** Show a message in the page's #status line ('ok', 'err' or plain). */
+function setStatus(text, kind) {
+  $('status').textContent = text;
+  $('status').className = kind || '';
+}
+
+/** 83 → "1 min 23 s". */
+function formatDuration(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m ? `${m} min ${s} s` : `${s} s`;
+}
+
 /** Wire a password field's Show/Hide button. */
 function wireToggle(inputId, buttonId) {
   $(buttonId).addEventListener('click', () => {

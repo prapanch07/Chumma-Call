@@ -19,6 +19,20 @@ import { PlivoStream } from './call/plivoStream.js';
 import { openWorkerSocket, wrapStandardWebSocket } from './platform/socket.js';
 import { sanitizeScenario, type CallScenario } from './util/scenario.js';
 
+/** Live call status shown on the dashboard (stored in the `req:<RequestUUID>` object). */
+export interface CallStatusUpdate {
+  state: 'ringing' | 'answered' | 'ended';
+  callStatus?: string;
+  answered?: boolean;
+  hangupCause?: string;
+  hangupSource?: string;
+  durationSec?: number;
+}
+type StoredStatus = CallStatusUpdate & { at: number; answeredAt?: number };
+
+/** Webhooks can arrive out of order; a status never moves backwards. */
+const STATE_RANK: Record<CallStatusUpdate['state'], number> = { ringing: 1, answered: 2, ended: 3 };
+
 export class CallSessionDO extends DurableObject<Env> {
   private session?: CallSession;
 
@@ -71,6 +85,24 @@ export class CallSessionDO extends DurableObject<Env> {
       const stored = await this.ctx.storage.get<CallScenario | string>(['scenario', 'to']);
       if (!stored.has('to')) return new Response('unknown call', { status: 404 });
       return Response.json({ ...(stored.get('scenario') as CallScenario), to: stored.get('to') });
+    }
+
+    // Live status for the dashboard (only used on `req:<RequestUUID>` objects).
+    if (url.pathname === '/status' && request.method === 'POST') {
+      const update = (await request.json()) as CallStatusUpdate;
+      const prev = await this.ctx.storage.get<StoredStatus>('status');
+      if (prev && STATE_RANK[prev.state] > STATE_RANK[update.state]) return new Response('stale');
+      const now = Date.now();
+      await this.ctx.storage.put<StoredStatus>('status', {
+        ...prev,
+        ...update,
+        at: now,
+        answeredAt: update.state === 'answered' ? now : prev?.answeredAt,
+      });
+      return new Response('ok');
+    }
+    if (url.pathname === '/status' && request.method === 'GET') {
+      return Response.json((await this.ctx.storage.get<StoredStatus>('status')) ?? { state: 'queued' });
     }
 
     // Hangup / stream-failure notification forwarded from the status webhook.
